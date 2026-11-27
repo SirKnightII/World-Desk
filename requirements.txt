@@ -1,0 +1,2 @@
+# The World Desk uses only Python's built-in libraries, so there is nothing to install.
+# This file exists so hosting services (like Render) recognise the project as a Python app.

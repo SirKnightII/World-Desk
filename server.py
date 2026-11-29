@@ -3,7 +3,7 @@
 Collects RSS news from Europe, Asia, Americas, Africa, Middle East + global
 categories, ranks by importance, tags positive/negative, and lets you
 translate the page with Google Translate."""
-import base64, hmac, json, os, re, time, html, threading, zlib, struct
+import base64, hmac, json, os, re, time, html, threading, zlib, struct, unicodedata
 from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
 from email.utils import parsedate_to_datetime, format_datetime
@@ -161,6 +161,11 @@ FEEDS += [
     # Stock market news
     ("Bloomberg", "Global", "Economics", "https://feeds.bloomberg.com/markets/news.rss"),
     ("Financial Times", "Global", "Economics", "https://www.ft.com/markets?format=rss"),
+    # Crypto news (shown only under Economics > Crypto)
+    ("CoinDesk", "Global", "Crypto", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("Cointelegraph", "Global", "Crypto", "https://cointelegraph.com/rss"),
+    ("Decrypt", "Global", "Crypto", "https://decrypt.co/feed"),
+    ("The Block", "Global", "Crypto", "https://www.theblock.co/rss.xml"),
     ("CNBC", "Global", "Economics", "https://www.cnbc.com/id/15839069/device/rss/rss.html"),
 ]
 
@@ -479,6 +484,7 @@ SPEC_CAT = {
     "Technology": ["Ars Technica", "Wired", "TechCrunch", "MIT Technology Review", "IEEE Spectrum", "Engadget"],
     "History": ["Smithsonian", "Archaeology Magazine", "Live Science", "Ancient Origins", "HistoryExtra", "Medievalists", "JSTOR Daily"],
     "Culture": ["Literary Hub"],
+    "Crypto": ["CoinDesk", "Decrypt", "The Block"],
 }
 SPEC_REGION = {"Asia": ["Nikkei Asia", "SCMP", "CNA", "Straits Times", "Japan Times", "Times of India"],
                "Middle East": ["Times of Israel", "Arab News"], "Africa": ["Africanews", "BBC Afrique"]}
@@ -727,6 +733,19 @@ def f1_weekend():
 F1_NAMES = {"fp1": "Practice 1", "fp2": "Practice 2", "fp3": "Practice 3", "qual": "Qualifying", "qualifying": "Qualifying",
             "race": "Race", "sprint": "Sprint", "sq": "Sprint Qualifying", "ss": "Sprint Qualifying"}
 f1live_cache = {"t": 0, "data": None}
+F1_GRACE = {"Practice 1": 300, "Practice 2": 300, "Practice 3": 300, "Sprint Qualifying": 900, "Sprint": 900, "Qualifying": 900, "Race": 3600}  # race: 2 h scheduled + 1 h, so a red-flag stop does not hide a race that is still running
+
+
+def f1_session_on():
+    """True if the official schedule says a session is on (or has just ended). ESPN can keep a finished session marked live."""
+    try:
+        w = f1_weekend()
+    except Exception:
+        return True  # schedule unavailable: trust ESPN
+    if not w:
+        return not f1_sched["races"]  # no race left in the schedule means nothing is on (an empty schedule means we simply do not know)
+    now = time.time()
+    return any(s["start"] - 900 <= now <= s["end"] + F1_GRACE.get(s["name"], 600) for s in w["sessions"])
 
 
 def get_f1_live():
@@ -756,6 +775,10 @@ def get_f1_live():
                 break
             if live:
                 break
+        if live and not f1_session_on():
+            live = None  # the session is already over, so do not show it as live
+        if live and live["name"] in ("Race", "Sprint"):
+            live["total"] = f1_total_laps(live["name"])  # lets the page show "Lap 14 of 57"
         data = {"event": event, "live": live}
     except Exception as e:
         data = {"error": str(e)[:80], "live": None}
@@ -967,6 +990,28 @@ STAND_COLS = {
     "Hockey": [("GP", ("gamesPlayed",)), ("W", ("wins",)), ("L", ("losses",)), ("OTL", ("otLosses",)), ("PTS", ("points",))]}
 
 
+# How each sport ranks its teams (best first). ESPN does not always send a rank, so we sort by the numbers ourselves.
+SORT_BY = {"Football": [("points",), ("pointDifferential", "goalDifferential")],
+           "Basketball": [("winPercent",), ("wins",)],
+           "American football": [("winPercent",), ("wins",), ("pointDifferential",)],
+           "Baseball": [("winPercent",), ("wins",)],
+           "Hockey": [("points",), ("wins",)]}
+
+
+def stat_num(st, names):
+    for a in names:
+        x = st.get(a)
+        if x is not None:
+            v = x.get("value")
+            if isinstance(v, (int, float)):
+                return float(v)
+            try:
+                return float(str(x.get("displayValue", "")).replace("+", "").replace(",", ""))
+            except ValueError:
+                pass
+    return 0.0
+
+
 def parse_standings(data, sport):
     cols, groups = STAND_COLS[sport], []
 
@@ -980,8 +1025,9 @@ def parse_standings(data, sport):
             for e in entries:
                 st = {x.get("name"): x for x in e.get("stats", [])}
                 v = [next((st[a].get("displayValue", st[a].get("value", "")) for a in al if a in st), "–") for _, al in cols]
-                rows.append({"team": pick(e, "team", "displayName", default=""), "v": v, "k": pick(st, "rank", "value", default=1e9)})
-            rows.sort(key=lambda r: r["k"])  # keeps ESPN's own order when there is no rank
+                rows.append({"team": pick(e, "team", "displayName", default=""), "v": v, "k": pick(st, "rank", "value", default=1e9),
+                             "s": tuple(-stat_num(st, n) for n in SORT_BY[sport])})
+            rows.sort(key=lambda r: r["s"] + (r["k"],))  # best first; ESPN's rank only breaks ties, ESPN's own order is the last resort
             groups.append({"name": name, "cols": [c for c, _ in cols], "rows": [{"team": r["team"], "v": r["v"]} for r in rows]})
         for ch in node.get("children", []):
             walk(ch, ch.get("name") or name)
@@ -1108,7 +1154,7 @@ QUALITY = {"WSJ", "Bloomberg", "Financial Times", "CNBC", "MarketWatch", "The Ec
 GENERIC_FIRST = {"united", "general", "first", "national", "american", "china", "royal", "banco", "banca", "international", "global", "western", "southern", "northern"}
 LEGAL = re.compile(r"(?:[,\s]+(?:Inc\.?|Incorporated|Corporation|Corp\.?|Co\.?|Company|Ltd\.?|Limited|PLC|plc|AG|SE|S\.p\.A\.?|S\.A\.?|SpA|N\.V\.?|NV|Holdings?|Group|Class [A-C]|Common Stock|ADR|ADS))+$|\s*\(.*\)$")
 PENNY = re.compile(r"penny stock|micro-?cap|meme stock|\bOTC\b|pump and dump|pump-and-dump", re.I)
-RANGES = {"1d": "5m", "5d": "15m", "1mo": "1d", "6mo": "1d", "1y": "1d", "5y": "1wk", "max": "1mo"}
+RANGES = {"1d": "5m", "5d": "15m", "1mo": "1d", "6mo": "1d", "1y": "1d", "5y": "1wk", "max": "1mo", "ytd": "1d"}
 SYM_OK = re.compile(r"[A-Z0-9.^=\-]{1,12}")
 stk_cache = {}
 
@@ -1157,34 +1203,62 @@ def stock_api(path):
     try:
         d = yh_get("/v8/finance/chart/%s?range=%s&interval=%s" % (quote(sym), rng, RANGES[rng]))["chart"]["result"][0]
         m = d["meta"]
-        pts = [[t, round(v, 2)] for t, v in zip(d.get("timestamp") or [], d["indicators"]["quote"][0]["close"]) if v is not None]
-        if len(pts) < 2:
+        raw = [(t, v) for t, v in zip(d.get("timestamp") or [], d["indicators"]["quote"][0]["close"]) if v is not None]
+        if len(raw) < 2:
             return {"error": "no data"}
-        price = round(m.get("regularMarketPrice") or pts[-1][1], 2)
+        price0 = m.get("regularMarketPrice") or raw[-1][1]
+        dec = 2 if price0 >= 1 else 4 if price0 >= 0.01 else 6  # tiny prices (some coins) need more decimals
+        pts = [[t, round(v, dec)] for t, v in raw]
+        price = round(price0, dec)
         base = m.get("chartPreviousClose") if rng == "1d" and m.get("chartPreviousClose") else pts[0][1]
-        res = {"symbol": sym, "name": m.get("longName") or m.get("shortName") or sym, "currency": m.get("currency", ""),
+        name = m.get("longName") or m.get("shortName") or sym
+        if sym.endswith("-USD") and name.endswith(" USD"):
+            name = name[:-4]  # "Bitcoin USD" -> "Bitcoin"
+        res = {"symbol": sym, "name": name, "currency": m.get("currency", ""),
                "exchange": m.get("fullExchangeName") or m.get("exchangeName", ""), "price": price,
-               "change": round(price - base, 2), "pct": round((price - base) / base * 100, 2) if base else 0,
+               "change": round(price - base, dec), "pct": round((price - base) / base * 100, 2) if base else 0,
                "hi": max(p[1] for p in pts), "lo": min(p[1] for p in pts), "pts": pts}
     except Exception as e:
         return {"error": str(e)[:80]}
-    if len(stk_cache) > 400:
+    if len(stk_cache) > 1500:
         stk_cache.clear()
     stk_cache[(sym, rng)] = (time.time(), res)
     return res
 
 
 def stocksearch_api(path):
-    q = parse_qs(urlparse(path).query).get("q", [""])[0].strip()[:40]
-    if not q:
-        return []
+    q = parse_qs(urlparse(path).query)
+    text, kind = q.get("q", [""])[0].strip()[:40], q.get("type", ["stocks"])[0]
+    out = {"theme": None, "items": [], "quotes": []}
+    if not text:
+        return out
+    if kind != "crypto":  # a topic like "car" or "gold" gives a ready list of big companies
+        hits = theme_match(text)
+        if hits:
+            out["theme"] = " · ".join(t["name"] for t in hits[:3])
+            seen = set()
+            for t in hits:
+                for s_, n_ in t["items"]:
+                    if s_ not in seen:
+                        seen.add(s_)
+                        out["items"].append({"s": s_, "n": n_})
+            out["items"] = out["items"][:24]
     try:
-        d = yh_get("/v1/finance/search?q=%s&quotesCount=8&newsCount=0" % quote(q))
-        return [{"s": x["symbol"], "n": x.get("shortname") or x.get("longname") or x["symbol"], "e": x.get("exchDisp", "")}
-                for x in d.get("quotes", []) if x.get("quoteType") in ("EQUITY", "ETF", "INDEX") and x.get("symbol")
-                and "OTC" not in x.get("exchDisp", "").upper() and "PINK" not in x.get("exchDisp", "").upper()]
+        d = yh_get("/v1/finance/search?q=%s&quotesCount=10&newsCount=0" % quote(text))
+        allowed = ("CRYPTOCURRENCY",) if kind == "crypto" else ("EQUITY", "ETF", "INDEX")
+        have = {i["s"] for i in out["items"]}
+        for x in d.get("quotes", []):
+            ex = (x.get("exchDisp") or "").upper()
+            sym = x.get("symbol") or ""
+            if x.get("quoteType") not in allowed or not sym or sym in have or "OTC" in ex or "PINK" in ex:
+                continue
+            if kind == "crypto" and not sym.endswith("-USD"):
+                continue
+            out["quotes"].append({"s": sym, "n": x.get("shortname") or x.get("longname") or sym, "e": x.get("exchDisp", "")})
+        out["quotes"] = out["quotes"][:8]
     except Exception:
-        return []
+        pass
+    return out
 
 
 def stocknews_api(path):
@@ -1208,6 +1282,269 @@ def stocknews_api(path):
     out = [n for n in stock_pool() if rx.search(n["title"]) and STOCK_CTX.search(n["title"])]  # needs a stock angle, so product news is skipped
     out.sort(key=lambda x: (-x["score"], x["link"]))
     return [{**n, "tickers": [sym], "names": names[:1]} for n in out[:12]]
+
+
+# ---------- topic search: "car", "gold", "banks" ... -> a curated list of big companies ----------
+THEMES_RAW = [
+    ("Cars & auto", "car,cars,auto,autos,automotive,automobile,vehicle,vehicles,carmaker,carmakers,ev,electric vehicles,autohersteller,automobili",
+     "TSLA:Tesla,TM:Toyota,F:Ford,GM:General Motors,STLAM.MI:Stellantis,RACE.MI:Ferrari,VOW3.DE:Volkswagen,MBG.DE:Mercedes-Benz,BMW.DE:BMW,P911.DE:Porsche AG,RNO.PA:Renault,HMC:Honda,1211.HK:BYD"),
+    ("Gold & silver", "gold,silver,precious metals,gold mining,gold miners,oro,argento,silber,edelmetalle,metalli preziosi",
+     "NEM:Newmont,AEM:Agnico Eagle,FNV:Franco-Nevada,WPM:Wheaton Precious Metals,KGC:Kinross Gold,PAAS:Pan American Silver,GDX:Gold Miners ETF,GLD:SPDR Gold Shares (ETF),SLV:iShares Silver Trust (ETF)"),
+    ("Oil & gas", "oil,gas,oil and gas,petrol,petroleum,fossil,energy,öl,erdöl,erdgas,petrolio,benzina,energia",
+     "XOM:Exxon Mobil,CVX:Chevron,COP:ConocoPhillips,OXY:Occidental,SLB:Schlumberger,EQNR:Equinor,SHEL.L:Shell,BP.L:BP,TTE.PA:TotalEnergies,ENI.MI:Eni,OMV.VI:OMV"),
+    ("Banks", "bank,banks,banking,banken,banca,banche,finance,financials",
+     "JPM:JPMorgan,BAC:Bank of America,C:Citigroup,WFC:Wells Fargo,GS:Goldman Sachs,MS:Morgan Stanley,HSBA.L:HSBC,UCG.MI:UniCredit,ISP.MI:Intesa Sanpaolo,BNP.PA:BNP Paribas,DBK.DE:Deutsche Bank,UBSG.SW:UBS,RBI.VI:Raiffeisen Bank International,EBS.VI:Erste Group"),
+    ("Chips & semiconductors", "chip,chips,semiconductor,semiconductors,halbleiter,semiconduttori,microchips",
+     "NVDA:Nvidia,AMD:AMD,INTC:Intel,TSM:TSMC,ASML:ASML,AVGO:Broadcom,QCOM:Qualcomm,TXN:Texas Instruments,MU:Micron,IFX.DE:Infineon,ARM:Arm Holdings"),
+    ("AI & software", "ai,artificial intelligence,ki,intelligenza artificiale,software,cloud,saas",
+     "MSFT:Microsoft,GOOGL:Alphabet,META:Meta,AMZN:Amazon,NVDA:Nvidia,PLTR:Palantir,ORCL:Oracle,CRM:Salesforce,ADBE:Adobe,SAP:SAP,IBM:IBM"),
+    ("Pharma & health", "pharma,pharmaceutical,pharmaceuticals,health,healthcare,medicine,biotech,drug,drugs,gesundheit,medikamente,salute,farmaceutica,farmaci",
+     "LLY:Eli Lilly,NVO:Novo Nordisk,PFE:Pfizer,JNJ:Johnson & Johnson,MRK:Merck & Co,ABBV:AbbVie,AMGN:Amgen,NOVN.SW:Novartis,ROG.SW:Roche,AZN.L:AstraZeneca,SAN.PA:Sanofi,BAYN.DE:Bayer"),
+    ("Luxury & fashion", "luxury,fashion,clothing,luxus,mode,lusso,moda",
+     "MC.PA:LVMH,RMS.PA:Hermès,KER.PA:Kering,CFR.SW:Richemont,MONC.MI:Moncler,RACE.MI:Ferrari,ADS.DE:Adidas,NKE:Nike"),
+    ("Defense & aerospace", "defense,defence,weapons,military,aerospace,aviation,rüstung,verteidigung,difesa,armi",
+     "LMT:Lockheed Martin,RTX:RTX,NOC:Northrop Grumman,GD:General Dynamics,BA:Boeing,RHM.DE:Rheinmetall,LDO.MI:Leonardo,HO.PA:Thales,AIR.PA:Airbus,BA.L:BAE Systems"),
+    ("Airlines & travel", "airline,airlines,flights,travel,tourism,fluggesellschaft,reisen,compagnie aeree,viaggi",
+     "DAL:Delta Air Lines,UAL:United Airlines,AAL:American Airlines,LHA.DE:Lufthansa,AF.PA:Air France-KLM,RYAAY:Ryanair,BKNG:Booking Holdings,ABNB:Airbnb,MAR:Marriott"),
+    ("Food & drinks", "food,drink,drinks,beverage,beverages,coffee,restaurant,restaurants,essen,getränke,cibo,bevande",
+     "KO:Coca-Cola,PEP:PepsiCo,NESN.SW:Nestlé,MDLZ:Mondelez,MCD:McDonald's,SBUX:Starbucks,BN.PA:Danone,ULVR.L:Unilever"),
+    ("Retail & e-commerce", "retail,shopping,shop,ecommerce,e-commerce,online shopping,einzelhandel,commercio",
+     "AMZN:Amazon,WMT:Walmart,COST:Costco,HD:Home Depot,LOW:Lowe's,BABA:Alibaba,ZAL.DE:Zalando,SHOP:Shopify"),
+    ("Big tech", "tech,technology,big tech,faang,magnificent seven,technologie,tecnologia",
+     "AAPL:Apple,MSFT:Microsoft,GOOGL:Alphabet,AMZN:Amazon,META:Meta,NVDA:Nvidia,TSLA:Tesla,NFLX:Netflix"),
+    ("Payments & fintech", "payments,payment,fintech,credit card,zahlungen,pagamenti",
+     "V:Visa,MA:Mastercard,PYPL:PayPal,ADYEN.AS:Adyen,COIN:Coinbase,HOOD:Robinhood"),
+    ("Telecom", "telecom,telecommunications,mobile,5g,telekommunikation,telecomunicazioni",
+     "DTE.DE:Deutsche Telekom,VZ:Verizon,T:AT&T,TMUS:T-Mobile US,VOD.L:Vodafone,ORA.PA:Orange,TEF.MC:Telefónica"),
+    ("Renewables & utilities", "renewable,renewables,solar,wind,green energy,clean energy,energy,utilities,utility,electricity,power,strom,erneuerbare,rinnovabili,elettricità",
+     "NEE:NextEra Energy,ENPH:Enphase,FSLR:First Solar,ENEL.MI:Enel,IBE.MC:Iberdrola,RWE.DE:RWE,EOAN.DE:E.ON,VWS.CO:Vestas,ORSTED.CO:Ørsted"),
+    ("Mining & metals", "mining,copper,metals,steel,lithium,uranium,minerals,bergbau,rohstoffe,metalli",
+     "FCX:Freeport-McMoRan,RIO:Rio Tinto,BHP:BHP,GLEN.L:Glencore,VALE:Vale,ALB:Albemarle,CCJ:Cameco,VOE.VI:voestalpine"),
+    ("Crypto-related stocks", "bitcoin,crypto,cryptocurrency,blockchain,kryptowährung",
+     "COIN:Coinbase,MSTR:Strategy,MARA:Marathon Digital,RIOT:Riot Platforms,HOOD:Robinhood"),
+    ("Gaming & entertainment", "gaming,games,video games,entertainment,streaming,spiele,videogiochi",
+     "EA:Electronic Arts,TTWO:Take-Two,NFLX:Netflix,DIS:Disney,SPOT:Spotify,7974.T:Nintendo,SONY:Sony"),
+    ("Insurance", "insurance,insurer,insurers,versicherung,versicherungen,assicurazioni,assicurazione",
+     "ALV.DE:Allianz,MUV2.DE:Munich Re,G.MI:Generali,ZURN.SW:Zurich Insurance,AXA.PA:AXA,CB:Chubb"),
+    ("Chemicals", "chemicals,chemical,chemistry,chemie,chimica",
+     "BAS.DE:BASF,LIN:Linde,DOW:Dow,AI.PA:Air Liquide"),
+    ("Industrials", "industrial,industrials,machinery,industry,industrie,industriali,engineering",
+     "SIE.DE:Siemens,CAT:Caterpillar,HON:Honeywell,GE:GE Aerospace,ABBN.SW:ABB,SU.PA:Schneider Electric"),
+]
+THEMES = [{"name": n, "aliases": [a.strip() for a in al.split(",")], "items": [tuple(x.split(":", 1)) for x in it.split(",")]}
+          for n, al, it in THEMES_RAW]
+
+
+def theme_match(text):
+    """Which topic lists fit the search words? (exact word, a word inside the search, or the start of a longer word)"""
+    q1 = re.sub(r"[^\w&\- ]+", " ", text.lower()).strip()
+    q = " " + q1 + " "
+    return [t for t in THEMES if any(q1 == a or (" " + a + " ") in q or (len(q1) >= 3 and a.startswith(q1)) for a in t["aliases"])]
+
+
+# ---------- biggest winners and losers (big companies and the biggest coins only) ----------
+MOVER_EXTRA = ["V", "HD", "PG", "JNJ", "UNH", "CVX", "ABBV", "MRK", "COST", "CRM", "ADBE", "CSCO", "ACN", "MCD", "TMO", "ABT",
+               "NKE", "QCOM", "TXN", "IBM", "GE", "CAT", "HON", "UPS", "LOW", "AMGN", "BKNG", "UBER", "PYPL", "SBUX", "PLTR",
+               "ADS.DE", "DTE.DE", "BAS.DE", "DBK.DE", "IFX.DE", "AIR.PA", "OR.PA", "SAN.PA", "BNP.PA", "RMS.PA",
+               "G.MI", "LDO.MI", "PRY.MI", "MONC.MI", "OMV.VI", "VOE.VI", "ABBN.SW", "ZURN.SW"]
+MOVERS = list(dict.fromkeys(list(BIG) + MOVER_EXTRA))  # about 100 large companies
+CRYPTO_MOVERS = ["BTC-USD", "ETH-USD", "BNB-USD", "SOL-USD", "XRP-USD", "ADA-USD", "DOGE-USD", "TRX-USD", "AVAX-USD", "LINK-USD",
+                 "DOT-USD", "LTC-USD", "BCH-USD", "XLM-USD", "ATOM-USD", "NEAR-USD", "ETC-USD", "XMR-USD", "HBAR-USD", "SHIB-USD"]
+UNIVERSE = {"stocks": MOVERS, "crypto": CRYPTO_MOVERS}
+MOVER_RANGES = {"1d", "5d", "1mo", "6mo", "ytd", "1y"}
+movers_cache, movers_busy, movers_lock = {}, set(), threading.Lock()
+
+
+def build_movers(market, rng):
+    """Runs in the background: looks up every company or coin for this period and keeps the best and the worst."""
+    try:
+        def one(sym):
+            r = stock_api("/api/stock?symbol=%s&range=%s" % (quote(sym), rng))
+            return None if r.get("error") else r
+        with ThreadPoolExecutor(8) as ex:
+            rows = [r for r in ex.map(one, UNIVERSE[market]) if r]
+        if len(rows) >= 8:
+            rows.sort(key=lambda r: r["pct"])
+            k = min(10, len(rows) // 2)
+            slim = lambda r: {x: r[x] for x in ("symbol", "name", "price", "currency", "pct", "change")}
+            data = {"range": rng, "market": market, "n": len(rows), "winners": [slim(r) for r in rows[::-1][:k]], "losers": [slim(r) for r in rows[:k]]}
+            with movers_lock:
+                movers_cache[(market, rng)] = (time.time(), data)
+        else:
+            print("movers: too few results (%d) for %s %s" % (len(rows), market, rng))
+    except Exception as e:
+        print("movers failed:", e)
+    finally:
+        with movers_lock:
+            movers_busy.discard((market, rng))
+
+
+def movers_api(path):
+    q = parse_qs(urlparse(path).query)
+    rng, market = q.get("range", ["1d"])[0], q.get("market", ["stocks"])[0]
+    if rng not in MOVER_RANGES or market not in UNIVERSE:
+        return {"error": "bad request"}
+    key = (market, rng)
+    with movers_lock:
+        c = movers_cache.get(key)
+        start = (not c or time.time() - c[0] > (300 if rng == "1d" else 900)) and key not in movers_busy
+        if start:
+            movers_busy.add(key)
+    if start:
+        threading.Thread(target=build_movers, args=(market, rng), daemon=True).start()
+    return c[1] if c else {"loading": True}  # old numbers are shown while fresh ones load
+
+
+# ---------- crypto news (crypto outlets + big newsrooms, no hype) ----------
+CRYPTO_SOURCES = {"CoinDesk", "Cointelegraph", "Decrypt", "The Block"}
+CRYPTO_RX = re.compile(r"bitcoin|\bBTC\b|ethereum|\bETH\b|\bether\b|crypto|blockchain|stablecoin|solana|\bXRP\b|ripple|dogecoin|"
+                       r"binance|coinbase|tether|\bdefi\b|digital assets?|altcoin|krypto|criptovalut", re.I)
+CRYPTO_JUNK = re.compile(r"memecoin|meme coin|presale|airdrop|\b\d+x\b|shitcoin|price prediction|to the moon|giveaway|casino|gambling|"
+                         r"could reach \$|will explode|next big", re.I)
+COIN_RX = [(n, re.compile(p, re.I)) for n, p in [
+    ("Bitcoin", r"bitcoin|\bBTC\b"), ("Ethereum", r"ethereum|\bETH\b|\bether\b"), ("Solana", r"solana"), ("XRP", r"\bXRP\b|ripple"),
+    ("Dogecoin", r"dogecoin"), ("Binance", r"binance"), ("Coinbase", r"coinbase"), ("Stablecoins", r"stablecoin|tether")]]
+
+
+def crypto_news():
+    with lock:
+        data = list(cache["data"])
+    out = []
+    for n in data:
+        ok = (n["category"] == "Crypto" and n["source"] in CRYPTO_SOURCES) or (n["source"] in QUALITY and n["category"] in ("Economics", "World", "Technology"))
+        t = n["title"]
+        if not ok or not CRYPTO_RX.search(t) or CRYPTO_JUNK.search(t):
+            continue
+        names = [nm for nm, rx in COIN_RX if rx.search(t)][:3]
+        out.append({**n, "names": names or ["Crypto"], "tickers": names})
+    out.sort(key=lambda x: (-x["score"], x["link"]))
+    return out[:60]
+
+
+# ---------- World tab: countries (REST Countries) and places (OpenStreetMap Nominatim) ----------
+countries_cache, countries_lock = {"t": 0, "data": []}, threading.Lock()
+nom_cache, nom_lock, nom_last = {}, threading.Lock(), [0.0]
+
+
+def norm_name(s):
+    s = unicodedata.normalize("NFKD", s or "")
+    return re.sub(r"[^a-z0-9 ]+", "", "".join(ch for ch in s if not unicodedata.combining(ch)).lower()).strip()
+
+
+def slim_country(c):
+    return {k: c[k] for k in ("name", "cca2", "cca3", "capital", "continent", "lat", "lng", "area")}
+
+
+def get_countries():
+    """All countries with capital, continent and position. Loaded once a week; each also knows its names in many languages."""
+    with countries_lock:
+        c = countries_cache
+        if c["data"] and time.time() - c["t"] < 7 * 86400:
+            return c["data"]
+        try:
+            d = om_get("https://restcountries.com/v3.1/all?fields=name,cca2,cca3,capital,continents,latlng,area,translations,altSpellings")
+            out = []
+            for x in d:
+                ll = x.get("latlng") or [0, 0]
+                names = {x["name"].get("common", ""), x["name"].get("official", "")}
+                names |= {t.get("common", "") for t in (x.get("translations") or {}).values()}
+                names |= set(x.get("altSpellings") or [])
+                out.append({"name": x["name"].get("common", ""), "cca2": x.get("cca2", ""), "cca3": x.get("cca3", ""),
+                            "capital": (x.get("capital") or [""])[0], "continent": (x.get("continents") or [""])[0],
+                            "lat": ll[0], "lng": ll[1], "area": x.get("area") or 0,
+                            "_n": ({norm_name(n) for n in names if n} | {x.get("cca2", "").lower(), x.get("cca3", "").lower()}) - {""}})
+            if out:
+                c["data"], c["t"] = out, time.time()
+        except Exception as e:
+            print("countries failed:", e)
+        return c["data"]
+
+
+def nominatim(q):
+    """One place lookup. OpenStreetMap asks for at most 1 request per second, a real User-Agent, and caching."""
+    k = q.lower()
+    c = nom_cache.get(k)
+    if c and time.time() - c[0] < 30 * 86400:
+        return c[1]
+    with nom_lock:
+        wait = 1.1 - (time.time() - nom_last[0])
+        if wait > 0:
+            time.sleep(wait)
+        nom_last[0] = time.time()
+        req = Request("https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=1&accept-language=en&q=" + quote(q),
+                      headers={"User-Agent": "WorldDesk/1.0 (personal news reader)"})
+        d = json.loads(urlopen(req, timeout=8).read())
+    res = d[0] if d else None
+    if len(nom_cache) > 2000:
+        nom_cache.clear()
+    nom_cache[k] = (time.time(), res)
+    return res
+
+
+def countries_api():
+    return [slim_country(c) for c in get_countries()]
+
+
+def place_api(path):
+    q = parse_qs(urlparse(path).query).get("q", [""])[0].strip()[:80]
+    if len(q) < 2:
+        return {"error": "Type a country or a city"}
+    cs = get_countries()
+    key = norm_name(q)
+    if key:
+        for c in cs:
+            if key in c["_n"]:
+                return {"kind": "country", "country": slim_country(c)}  # instant: no outside lookup needed
+    try:
+        hit = nominatim(q)
+    except Exception as e:
+        print("place lookup failed:", e)
+        return {"error": "Place search is unavailable right now"}
+    if not hit:
+        return {"error": "Nothing found for \u201c%s\u201d" % q}
+    addr = hit.get("address") or {}
+    cc = (addr.get("country_code") or "").upper()
+    host = next((c for c in cs if c["cca2"] == cc), None)
+    atype = hit.get("addresstype") or hit.get("type") or ""
+    if atype == "country" and host:
+        return {"kind": "country", "country": slim_country(host)}
+    lat, lng = float(hit["lat"]), float(hit["lon"])
+    name = hit.get("name") or (hit.get("display_name") or q).split(",")[0]
+    country = slim_country(host) if host else {"name": addr.get("country", ""), "cca2": cc, "cca3": "", "capital": "", "continent": "", "lat": lat, "lng": lng, "area": 0}
+    return {"kind": "city", "city": {"name": name, "lat": lat, "lng": lng, "type": atype}, "country": country}
+
+
+# ---------- how many laps does this race have? (same circuit in the last two seasons) ----------
+f1_laps_cache = {}
+
+
+def f1_total_laps(kind):
+    """Scheduled laps of this weekend's race or sprint, taken from the winner's lap count at the same circuit in the last two seasons
+    (the larger number counts, in case a race was cut short). None for a new circuit."""
+    try:
+        now = time.time()
+        r = next((r for r in f1_sched["races"] if f1_epoch(r["date"], r.get("time")) + 3 * 3600 >= now), None)
+        if not r:
+            return None
+        cid, season = r["Circuit"]["circuitId"], int(r["season"])
+        c = f1_laps_cache.get((cid, kind))
+        if c and now - c[0] < (7 * 86400 if c[1] else 600):
+            return c[1]
+        best = 0
+        for y in (season - 1, season - 2):
+            try:
+                if kind == "Race":
+                    rows = om_get("https://api.jolpi.ca/ergast/f1/%d/circuits/%s/results/1.json" % (y, cid))["MRData"]["RaceTable"]["Races"]
+                    best = max([best] + [int(x["Results"][0]["laps"]) for x in rows])
+                else:
+                    rows = om_get("https://api.jolpi.ca/ergast/f1/%d/circuits/%s/sprint/1.json" % (y, cid))["MRData"]["RaceTable"]["Races"]
+                    best = max([best] + [int(x["SprintResults"][0]["laps"]) for x in rows])
+            except Exception:
+                continue
+        f1_laps_cache[(cid, kind)] = (now, best or None)
+        return best or None
+    except Exception:
+        return None
 
 
 # ---------- service worker: lets the page be installed, and shows the last news when offline ----------
@@ -1330,7 +1667,7 @@ button.act:hover{color:var(--ac);border-color:var(--ac)}
 html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}*{-webkit-tap-highlight-color:transparent}
 button:active,a.ext:active{opacity:.7}
 @keyframes sheet{from{transform:translateY(36px);opacity:0}to{transform:none;opacity:1}}@keyframes fadein{from{opacity:0}to{opacity:1}}
-#reader{overscroll-behavior:contain;animation:fadein .18s}.rd{animation:sheet .22s ease-out}
+#reader{overscroll-behavior:contain;touch-action:pan-y pinch-zoom;animation:fadein .18s}.rd{animation:sheet .22s ease-out}
 #navbar{max-width:1180px;margin:0 auto;padding:0 24px}.mast.mini{padding-top:0}#f-toggle{display:none}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;scroll-behavior:auto!important}}
 @media(max-width:860px){
@@ -1357,6 +1694,8 @@ button:active,a.ext:active{opacity:.7}
 .wxd{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center;font-size:11px;margin-top:10px;color:var(--mut)}.wxd b{display:block;font-size:18px;margin:2px 0}
 .star{border:0;background:none;color:var(--mut);cursor:pointer;font-size:16px;padding:0 4px}.star.on{color:#d4a017}.game.pin{border-color:#d4a017}
 .rd.nomove{animation:none}
+#globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
+#gcard{margin-top:12px}#gcard .tbl th{width:34%}
 </style></head><body>
 <header class="mast">
  <div class="mast-top">
@@ -1374,6 +1713,7 @@ button:active,a.ext:active{opacity:.7}
  <button class="act" id="f-reset" style="display:none" onclick="resetFilters()">Reset filters</button>
  <input id="q" placeholder="Search the archive…" oninput="query=this.value.toLowerCase();render()"></div>
  <div id="livebar" class="notranslate"></div>
+ <div id="globebox"><div class="bar"><input id="gq" class="kwin" placeholder="Search a country or city…" onkeydown="if(event.key==='Enter')worldSearch()"><button class="chip" onclick="worldSearch()">Search</button></div><p class="meta" id="gmsg"></p><div id="globe"></div><div id="gcard"></div></div>
  <h1 id="h-top" class="page-title">Latest</h1><div id="top"></div>
  <h2 id="h-rest" class="sec"></h2><div id="rest"></div>
  <p class="meta" id="status"></p><div id="toast"></div><div id="reader"></div>
@@ -1456,12 +1796,14 @@ document.addEventListener("click",e=>{if(e.target.id==="reader"){closeReader();r
  if(b.dataset.a==="addkw"){const i=document.getElementById("kw"),v=(i.value||"").trim().toLowerCase();if(v&&!alerts.kw.includes(v)){alerts.kw.push(v);sv("wn_alerts",alerts)}render();return}
  if(b.dataset.a==="rmkw"){const k=decodeURIComponent(b.dataset.l);alerts.kw=alerts.kw.filter(x=>x!==k);sv("wn_alerts",alerts);render();return}
  if(b.dataset.a==="perm"){try{Notification.requestPermission().then(()=>render())}catch(e){toast("Not supported here")}return}
- if(b.dataset.a==="econ"){const s=b.dataset.l==="stocks";go(s?"stocks":"latest",s?null:"Economics");return}
- if(b.dataset.a==="sksearch"){const q=(document.getElementById("skq").value||"").trim();if(q)fetch("/api/stocksearch?q="+encodeURIComponent(q)).then(r=>r.json()).then(d=>{sk.res=d;if(!d.length)toast("Nothing found");render()});return}
- if(b.dataset.a==="skpick"){sk.sym=decodeURIComponent(b.dataset.l);sk.res=[];sv("wn_stsym",sk.sym);skFetch(sk.sym,sk.range);skNews(sk.sym);render();window.scrollTo(0,0);return}
+ if(b.dataset.a==="econ"){const t=b.dataset.l;if(t==="stocks"||t==="crypto")go(t);else go("latest","Economics");return}
+ if(b.dataset.a==="sksearch"){const M=sk,q=(document.getElementById("skq").value||"").trim();if(q)fetch(M.api.search+(M.api.search.includes("?")?"&":"?")+"q="+encodeURIComponent(q)).then(r=>r.json()).then(d=>{M.res=d.quotes||[];M.theme=d.theme?{name:d.theme,items:d.items}:null;if(M.theme)M.theme.items.forEach(it=>skFetch(it.s,"1d"));if(!M.res.length&&!M.theme)toast("Nothing found");if(inSk())render()});return}
+ if(b.dataset.a==="skpick"){sk.sym=decodeURIComponent(b.dataset.l);sk.res=[];sk.theme=null;sk.tab="overview";sv(sk.ks,sk.sym);skFetch(sk.sym,sk.range);render();window.scrollTo(0,0);return}
+ if(b.dataset.a==="sktab"){sk.tab=b.dataset.l;if(sk.tab==="movers")loadMovers();render();return}
+ if(b.dataset.a==="skmrange"){sk.mrange=b.dataset.l;loadMovers();render();return}
  if(b.dataset.a==="skrange"){sk.range=b.dataset.l;skFetch(sk.sym,sk.range);render();return}
- if(b.dataset.a==="skwatch"){const s=decodeURIComponent(b.dataset.l);sk.list=sk.list.includes(s)?sk.list.filter(x=>x!==s):[...sk.list,s];sv("wn_stlist",sk.list);skFetch(s,"1d");render();return}
- const l=decodeURIComponent(b.dataset.l),a=b.dataset.a,n=news.find(x=>x.link===l)||saved[l]||sk.top.find(x=>x.link===l)||Object.values(sk.news).flatMap(c=>c.list||[]).find(x=>x.link===l);if(!n)return;
+ if(b.dataset.a==="skwatch"){const s=decodeURIComponent(b.dataset.l);sk.list=sk.list.includes(s)?sk.list.filter(x=>x!==s):[...sk.list,s];sv(sk.kl,sk.list);skFetch(s,"1d");render();return}
+ const l=decodeURIComponent(b.dataset.l),a=b.dataset.a,n=news.find(x=>x.link===l)||saved[l]||sk.top.find(x=>x.link===l);if(!n)return;
  if(a==="save"){if(saved[l])delete saved[l];else saved[l]={...n,savedAt:Date.now()};sv("wn_saved",saved)}
  else if(a==="read"){if(read.has(l))read.delete(l);else{read.add(l);logHist(n)}sv("wn_read",[...read])}
  else if(a==="tts"){toggleSpeak(n);return}
@@ -1504,12 +1846,12 @@ function also(n){return n.also&&n.also.length?`<details class="also"><summary>Al
 // ---- navigation with browser Back/Forward support
 function route(){return view==="latest"?(S.cats.size===1?"#cat/"+encodeURIComponent([...S.cats][0]):"#latest"):view==="sports"?"#sports/"+sub:"#"+view}
 function go(v,c,sb){view=v;if(v==="latest")S.cats=c?new Set([c]):new Set();if(sb)sub=sb;
- if(v==="archive")loadArchive();if(v==="health")loadHealth();if(v==="weather")loadWx();if(v==="stocks")loadStocks();if(v==="sports"&&sub==="f1"){loadF1();loadF1Live()}
+ if(v==="archive")loadArchive();if(v==="health")loadHealth();if(v==="weather")loadWx();if(v==="stocks"||v==="crypto"){sk=SK[v];loadStocks()}if(v==="sports"&&sub==="f1"){loadF1();loadF1Live()}
  try{history.pushState(null,"",route())}catch(e){}try{window.scrollTo(0,0)}catch(e){}render()}
 function fromHash(){const h=location.hash.slice(1).split("/"),a=h[0]||"latest";
  if(a==="cat"){view="latest";S.cats=new Set([decodeURIComponent(h[1]||"")])}
  else if(a==="sports"){view="sports";sub=["scores","leagues","f1","standings"].includes(h[1])?h[1]:"news";if(sub==="f1"){loadF1();loadF1Live()}}
- else if(["saved","history","archive","alerts","local","health","weather","stocks"].includes(a)){view=a;if(a==="archive")loadArchive();if(a==="health")loadHealth();if(a==="weather")loadWx();if(a==="stocks")loadStocks()}
+ else if(["saved","history","archive","alerts","local","health","weather","stocks","crypto"].includes(a)){view=a;if(a==="archive")loadArchive();if(a==="health")loadHealth();if(a==="weather")loadWx();if(a==="stocks"||a==="crypto"){sk=SK[a];loadStocks()}}
  else{view="latest";S.cats=new Set()}}
 window.addEventListener("popstate",()=>{fromHash();render()});
 function sel(id,list,get,set){const e=document.getElementById(id);e.innerHTML=list.map(v=>`<option value="${v}" ${get()===v?"selected":""}>${v}</option>`).join("");e.onchange=()=>{set(e.value);save();render()}}
@@ -1539,7 +1881,7 @@ function front(f,cap,showLive){
  return [lvHtml+h,restL]}
 function resetFilters(){S.region=S.tone=S.lang="All";opts.hideNeg=false;query="";const q=document.getElementById("q");if(q)q.value="";save();sv("wn_opts",opts);render()}
 function render(){
- const act=view==="stocks"?"Economics":view==="sports"?"Sports":view==="local"?"Local":view==="weather"?"Weather":view==="latest"?(S.cats.size===0?"Latest":S.cats.size===1?[...S.cats][0]:""):"";
+ const act=inSk()?"Economics":view==="sports"?"Sports":view==="local"?"Local":view==="weather"?"Weather":view==="latest"?(S.cats.size===0?"Latest":S.cats.size===1?[...S.cats][0]:""):"";
  chips("nav",NAV,v=>v===act,v=>{if(v==="Sports")go("sports",null,"news");else if(v==="Local")go("local");else if(v==="Weather")go("weather");else go("latest",v==="Latest"?null:v)});
  const u={saved:"Saved ("+Object.keys(saved).length+")",history:"Reading history ("+hist.length+")",archive:"Archive",alerts:"🔔 Alerts ("+alerts.kw.length+")",health:"Sources"};
  chips("util",[...Object.values(u),"Share saved list"],v=>v===u[view],v=>{const k=Object.keys(u).find(x=>u[x]===v);if(k)go(k);else shareSaved()});
@@ -1555,11 +1897,11 @@ function render(){
  const filt=n=>(S.region==="All"||n.region===S.region)&&(S.tone==="All"||n.tone===S.tone)&&(!opts.hideNeg||n.tone!=="negative")&&(S.lang==="All"||LN[n.lang||"en"]===S.lang)&&(!query||n.title.toLowerCase().includes(query));
  const grid=l=>`<div class="grid">${l.map(card).join("")}</div>`;
  hr.style.display="none";rest.innerHTML="";top.className="";updateLive();
- if(view==="stocks"){
+ const onWorld=view==="latest"&&S.cats.size===1&&S.cats.has("World"),gb=document.getElementById("globebox");
+ gb.style.display=onWorld?"block":"none";if(onWorld)worldOpen();else worldPause();
+ if(inSk()){
   ht.textContent="Economics";
-  top.innerHTML=econTabs("stocks")+`<div class="bar"><input id="skq" class="kwin" placeholder="Search a company or ticker…" onkeydown="if(event.key==='Enter')document.querySelector('[data-a=sksearch]').click()"><button class="chip" data-a="sksearch">Search</button></div>`+
-   (sk.res.length?`<div class="bar hs">${sk.res.map(r=>`<button class="chip" data-a="skpick" data-l="${encodeURIComponent(r.s)}">${esc(r.s)} · ${esc(r.n)}${r.e?" · "+esc(r.e):""}</button>`).join("")}</div>`:"")+
-   skDetail()+skWatch()+skNewsHtml();
+  top.innerHTML=econTabs(view)+skTabs()+(sk.tab==="movers"?skMovers():skOver());
   st.textContent="";return}
  if(view==="weather"){
   ht.textContent="Weather";
@@ -1634,22 +1976,34 @@ function render(){
    `<h2 class="sec">Results</h2>`+(done.length?leagueBlocks(done.slice(0,120)):"<p class='meta'>No recent results yet.</p>")+
    `<h2 class="sec">Coming up</h2>`+(next.length?leagueBlocks(next.slice(0,80)):"<p class='meta'>Nothing scheduled in the next day.</p>");
   st.textContent=live.length+" live";return}
- const f=ranked(news.filter(n=>filt(n)&&(!S.cats.size||S.cats.has(n.category)))),[h,restL]=front(f,S.cats.size!==1,S.cats.size===0||S.cats.has("World"));
- ht.textContent=act||"Latest";top.innerHTML=(S.cats.size===1&&S.cats.has("Economics")?econTabs("news"):"")+h;
+ const f=ranked(news.filter(n=>filt(n)&&(S.cats.size?S.cats.has(n.category):n.category!=="Crypto"))),[h,restL]=front(f,S.cats.size!==1,S.cats.size===0||S.cats.has("World"));
+ const wl=onWorld&&world.sel?worldNewsList():[];
+ ht.textContent=act||"Latest";top.innerHTML=(S.cats.size===1&&S.cats.has("Economics")?econTabs("news"):"")+(onWorld&&world.sel?`<h2 class="sec">News about ${esc(world.sel.name)}</h2>`+(wl.length?grid(wl.slice(0,12)):"<p class='meta'>No headlines mention it right now.</p>"):"")+h;
  hr.style.display=restL.length?"":"none";hr.textContent="More news";rest.innerHTML=grid(restL.slice(0,60));
  st.textContent=f.length+" stories";
 }
-// ---- stocks (Economics > Stocks)
-let sk={sym:ld("wn_stsym","AAPL"),range:"1mo",data:{},names:{},res:[],news:{},top:[],list:ld("wn_stlist",["AAPL","MSFT","NVDA","GOOGL","AMZN","TSLA","^GSPC","^GDAXI"])},stPts=[];
+// ---- stocks & crypto (Economics > Stocks / Crypto): both tabs share the same code, each keeps its own state
+const inSk=()=>view==="stocks"||view==="crypto";
+const skData={},skNames={};
+const mkSk=o=>({tab:"overview",mrange:"1d",mov:{},range:"1mo",data:skData,names:skNames,res:[],theme:null,top:[],...o});
+const SK={
+ stocks:mkSk({sym:ld("wn_stsym","AAPL"),ks:"wn_stsym",kl:"wn_stlist",list:ld("wn_stlist",["AAPL","MSFT","NVDA","GOOGL","AMZN","TSLA","^GSPC","^GDAXI"]),
+  api:{news:"/api/stocknews",movers:"/api/movers?market=stocks",search:"/api/stocksearch"},
+  ph:"Search a company, ticker or topic (car, gold, banks…)",newsTitle:"Stock market news",
+  newsDesc:"Headlines about big companies and major indices from outlets such as WSJ, Bloomberg, CNBC, MarketWatch and the Financial Times. No penny stocks.",
+  uni:"large companies from the US, Germany, Italy, France, Switzerland, Austria and more"}),
+ crypto:mkSk({sym:ld("wn_cksym","BTC-USD"),ks:"wn_cksym",kl:"wn_cklist",list:ld("wn_cklist",["BTC-USD","ETH-USD","BNB-USD","SOL-USD","XRP-USD","ADA-USD","DOGE-USD"]),
+  api:{news:"/api/cryptonews",movers:"/api/movers?market=crypto",search:"/api/stocksearch?type=crypto"},
+  ph:"Search a coin (bitcoin, solana…)",newsTitle:"Crypto news",
+  newsDesc:"Headlines about Bitcoin, Ethereum and the crypto market from CoinDesk, Decrypt, The Block and major newsrooms. No memecoin hype.",
+  uni:"the 20 biggest coins"})};
+let sk=SK.stocks,stPts=[];
 const SKR=[["1d","1D"],["5d","5D"],["1mo","1M"],["6mo","6M"],["1y","1Y"],["5y","5Y"],["max","All time"]];
-const econTabs=on=>`<div class="bar hs"><button class="chip ${on==="news"?"on":""}" data-a="econ" data-l="news">Economy news</button><button class="chip ${on==="stocks"?"on":""}" data-a="econ" data-l="stocks">Stocks</button></div>`;
-function skFetch(sym,rng){const k=sym+"|"+rng,c=sk.data[k];if(c&&!c.error&&Date.now()-c.t<60000)return;
- fetch("/api/stock?symbol="+encodeURIComponent(sym)+"&range="+rng).then(r=>r.json()).then(d=>{sk.data[k]={...d,t:Date.now()};if(d.name){sk.names[sym]=d.name;if(sym===sk.sym)skNews(sym)}if(view==="stocks")render()}).catch(()=>{sk.data[k]={error:"server not reachable",t:Date.now()};if(view==="stocks")render()})}
-function skNews(sym){const nm=sk.names[sym],c=sk.news[sym];if(!nm||(c&&Date.now()-c.t<300000))return;
- sk.news[sym]={t:Date.now(),list:c?c.list:[],done:c?c.done:false};
- fetch("/api/stocknews?symbol="+encodeURIComponent(sym)+"&name="+encodeURIComponent(nm)).then(r=>r.json()).then(d=>{sk.news[sym]={t:Date.now(),list:Array.isArray(d)?d:[],done:true};if(view==="stocks")render()}).catch(()=>{})}
-function loadStocks(){skFetch(sk.sym,sk.range);sk.list.forEach(s=>skFetch(s,"1d"));skNews(sk.sym);
- fetch("/api/stocknews").then(r=>r.json()).then(d=>{sk.top=Array.isArray(d)?d:[];if(view==="stocks")render()}).catch(()=>{})}
+const econTabs=on=>`<div class="bar hs">${[["news","Economy news"],["stocks","Stocks"],["crypto","Crypto"]].map(t=>`<button class="chip ${on===t[0]?"on":""}" data-a="econ" data-l="${t[0]}">${t[1]}</button>`).join("")}</div>`;
+function skFetch(sym,rng){const D=sk.data,k=sym+"|"+rng,c=D[k];if(c&&!c.error&&Date.now()-c.t<60000)return;
+ fetch("/api/stock?symbol="+encodeURIComponent(sym)+"&range="+rng).then(r=>r.json()).then(d=>{D[k]={...d,t:Date.now()};if(d.name)sk.names[sym]=d.name;if(inSk())render()}).catch(()=>{D[k]={error:"server not reachable",t:Date.now()};if(inSk())render()})}
+function loadStocks(){const M=sk;if(M.tab==="movers")loadMovers();skFetch(M.sym,M.range);M.list.forEach(s=>skFetch(s,"1d"));
+ fetch(M.api.news).then(r=>r.json()).then(d=>{M.top=Array.isArray(d)?d:[];if(inSk())render()}).catch(()=>{})}
 function chartSvg(p){if(!p||p.length<2)return "<p class='meta'>No chart data.</p>";
  const W=700,H=260,pad=6,ys=p.map(a=>a[1]),lo=Math.min(...ys),hi=Math.max(...ys),sp=(hi-lo)||1,n=p.length-1;
  const X=i=>pad+i/n*(W-2*pad),Y=v=>pad+(1-(v-lo)/sp)*(H-2*pad);
@@ -1662,20 +2016,86 @@ document.addEventListener("pointermove",e=>{const s=e.target.closest&&e.target.c
 function skDetail(){const c=sk.data[sk.sym+"|"+sk.range];
  const rb=`<div class="bar hs">${SKR.map(r=>`<button class="chip ${sk.range===r[0]?"on":""}" data-a="skrange" data-l="${r[0]}">${r[1]}</button>`).join("")}</div>`;
  if(!c)return `<h3 class="lg">${esc(sk.sym)}</h3><p class="meta">Loading…</p>`;
- if(c.error)return `<h3 class="lg">${esc(sk.sym)}</h3>${rb}<p class="meta">Could not load this stock (${esc(c.error)}). The free data source is sometimes unavailable.</p>`;
+ if(c.error)return `<h3 class="lg">${esc(sk.sym)}</h3>${rb}<p class="meta">Could not load this one (${esc(c.error)}). The free data source is sometimes unavailable.</p>`;
  stPts=c.pts;const up=c.change>=0,cls=up?"t-positive":"t-negative",sg=up?"+":"";
  return `<div class="notranslate"><h3 class="lg">${esc(c.name)} · ${esc(c.symbol)}</h3><div><span class="wxn">${c.price} ${esc(c.currency)}</span> <span class="${cls}">${sg}${c.change} (${sg}${c.pct}%)</span></div>${rb}${chartSvg(c.pts)}
  <p class="meta" id="stread">Move over the chart to see prices · High ${c.hi} · Low ${c.lo} · ${esc(c.exchange)} · change over the selected period</p>
  <button class="act" data-a="skwatch" data-l="${encodeURIComponent(c.symbol)}">${sk.list.includes(c.symbol)?"★ In watchlist":"☆ Add to watchlist"}</button></div>`}
-function skWatch(){return `<h2 class="sec">Watchlist</h2><div class="games">${sk.list.map(s=>{const c=sk.data[s+"|1d"],ok=c&&!c.error,up=ok&&c.change>=0;
- return `<div class="game notranslate" data-a="skpick" data-l="${encodeURIComponent(s)}" style="cursor:pointer"><div class="tm">${esc(ok?c.name:s)}</div><div class="sc">${ok?c.price:"…"}</div><div class="tm r ${ok?(up?"t-positive":"t-negative"):""}">${ok?(up?"+":"")+c.pct+"%":""}</div><div class="gs">${esc(s)}</div></div>`}).join("")}</div>`}
-// stock stories use the same cards as every other page (reader popup, ↗ Original, save, share)
+// one small card (name, price, change today); used for the watchlist and for topic results
+const skCard=(s,n)=>{const c=sk.data[s+"|1d"],ok=c&&!c.error,up=ok&&c.change>=0;
+ return `<div class="game notranslate" data-a="skpick" data-l="${encodeURIComponent(s)}" style="cursor:pointer"><div class="tm">${esc(n||(ok?c.name:s))}</div><div class="sc">${ok?c.price:"…"}</div><div class="tm r ${ok?(up?"t-positive":"t-negative"):""}">${ok?(up?"+":"")+c.pct+"%":""}</div><div class="gs">${esc(s)}</div></div>`};
+const skWatch=()=>`<h2 class="sec">Watchlist</h2><div class="games">${sk.list.map(s=>skCard(s)).join("")}</div>`;
+const SKM=[["1d","Today"],["5d","Week"],["1mo","Month"],["6mo","6 months"],["ytd","This year"],["1y","Year"]];
+const skTabs=()=>`<div class="bar hs"><button class="chip ${sk.tab==="overview"?"on":""}" data-a="sktab" data-l="overview">Chart &amp; news</button><button class="chip ${sk.tab==="movers"?"on":""}" data-a="sktab" data-l="movers">Winners &amp; losers</button></div>`;
+function loadMovers(){const M=sk,r=M.mrange,c=M.mov[r];if(c&&c.winners&&Date.now()-c.t<120000)return;
+ fetch(M.api.movers+"&range="+r).then(x=>x.json()).then(d=>{
+  if(d.loading){M.mov[r]=c&&c.winners?c:{loading:true,t:0};if(inSk()&&sk===M&&M.tab==="movers"&&M.mrange===r)setTimeout(loadMovers,3000)}
+  else M.mov[r]=d.error?{error:d.error,t:Date.now()}:{...d,t:Date.now()};
+  if(inSk())render()}).catch(()=>{M.mov[r]={error:"server not reachable",t:Date.now()};if(inSk())render()})}
+function skMovers(){const rb=`<div class="bar hs">${SKM.map(r=>`<button class="chip ${sk.mrange===r[0]?"on":""}" data-a="skmrange" data-l="${r[0]}">${r[1]}</button>`).join("")}</div>`,c=sk.mov[sk.mrange];
+ if(!c||c.loading)return rb+"<p class='meta'>Loading… the first load can take up to 30 seconds.</p>";
+ if(c.error)return rb+`<p class="meta">Could not load (${esc(c.error)}). The free data source is sometimes unavailable.</p>`;
+ const tb=(title,l)=>`<h2 class="sec">${title}</h2><table class="tbl notranslate"><tr><th>#</th><th>Name</th><th>Price</th><th>Change</th></tr>${l.map((r,i)=>`<tr data-a="skpick" data-l="${encodeURIComponent(r.symbol)}" style="cursor:pointer"><td>${i+1}</td><td>${esc(r.name)}<div class="meta">${esc(r.symbol)}</div></td><td>${esc(r.price)} ${esc(r.currency)}</td><td class="${r.pct>=0?"t-positive":"t-negative"}">${r.pct>=0?"+":""}${esc(r.pct)}%</td></tr>`).join("")}</table>`;
+ return rb+tb("Biggest winners",c.winners)+tb("Biggest losers",c.losers)+`<p class="meta">Ranked among ${esc(c.n)} of ${esc(sk.uni)}. Tap a row to see its chart. Prices can be delayed.</p>`}
+const skOver=()=>`<div class="bar"><input id="skq" class="kwin" placeholder="${esc(sk.ph)}" onkeydown="if(event.key==='Enter')document.querySelector('[data-a=sksearch]').click()"><button class="chip" data-a="sksearch">Search</button></div>`+
+ (sk.theme?`<h2 class="sec">${esc(sk.theme.name)}</h2><p class="meta">Big companies in this area. Tap one for its chart.</p><div class="games">${sk.theme.items.map(it=>skCard(it.s,it.n)).join("")}</div>`:"")+
+ (sk.res.length?`<p class="meta">${sk.theme?"More matches":"Matches"}</p><div class="bar hs">${sk.res.map(r=>`<button class="chip" data-a="skpick" data-l="${encodeURIComponent(r.s)}">${esc(r.s)} · ${esc(r.n)}${r.e?" · "+esc(r.e):""}</button>`).join("")}</div>`:"")+
+ skDetail()+skWatch()+skNewsHtml();
+// stock and crypto stories use the same cards as every other page (reader popup, ↗ Original, save, share)
 function scard(n){return card(n).replace(/<div class="kick">[^<]*<\/div>/,`<div class="kick">${esc((n.names||[]).join(" · ")||n.category)}</div>`)}
 const sgrid=l=>`<div class="grid">${l.map(scard).join("")}</div>`;
-function skNewsHtml(){const nm=sk.names[sk.sym],c=sk.news[sk.sym];let h="";
- if(nm&&c&&c.done)h+=`<h2 class="sec">Latest on ${esc(nm)}</h2>`+(c.list.length?sgrid(c.list):`<p class="meta">No recent headlines about ${esc(nm)} in our quality sources.</p>`);
- return h+`<h2 class="sec">Stock market news</h2><p class="meta">Headlines about big companies and major indices from outlets such as WSJ, Bloomberg, CNBC, MarketWatch and the Financial Times. No penny stocks.</p>`+
+function skNewsHtml(){
+ return `<h2 class="sec">${esc(sk.newsTitle)}</h2><p class="meta">${esc(sk.newsDesc)}</p>`+
   (sk.top.length?sgrid(sk.top.slice(0,24)):"<p class='meta'>No matching stories right now.</p>")}
+// ---- World tab: interactive 3D globe (Globe.gl, loaded only when you open the World tab) with country / city search
+const world={g:null,loading:false,countries:[],byA3:{},sel:null,place:null};
+const GEO_URLS=["https://cdn.jsdelivr.net/gh/vasturiano/globe.gl@master/example/datasets/ne_110m_admin_0_countries.geojson","https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"];
+const ALIAS={"United States":["US","U.S.","America"],"United Kingdom":["UK","U.K.","Britain"],"United Arab Emirates":["UAE"],"DR Congo":["Congo"],"Czechia":["Czech"],"Myanmar":["Burma"],"Turkey":["Türkiye"]};
+const worldMsg=t=>{const e=document.getElementById("gmsg");if(e)e.textContent=t||""};
+const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=()=>no(new Error("could not load the globe library"));document.head.appendChild(s)});
+const a3Of=f=>{const p=(f&&f.properties)||{};return [p.ISO_A3_EH,p.ADM0_A3,p.ISO_A3,p.GU_A3,p.SU_A3].find(x=>x&&x!=="-99"&&world.byA3[x])};
+const isSel=f=>!!world.sel&&a3Of(f)===world.sel.cca3;
+function polyStyle(){const g=world.g;if(!g)return;
+ g.polygonCapColor(f=>isSel(f)?"rgba(214,40,57,0.8)":"rgba(255,255,255,0.04)").polygonAltitude(f=>isSel(f)?0.035:0.006).polygonStrokeColor(f=>isSel(f)?"#ffffff":"rgba(255,255,255,0.35)")}
+function sizeGlobe(){const el=document.getElementById("globe");if(world.g&&el&&el.clientWidth)world.g.width(el.clientWidth).height(el.clientHeight)}
+async function worldOpen(){
+ if(world.g){world.g.resumeAnimation();sizeGlobe();return}
+ if(world.loading)return;world.loading=true;worldMsg("Loading the globe…");
+ try{
+  const cs=await fetch("/api/countries").then(r=>r.json());world.countries=Array.isArray(cs)?cs:[];world.countries.forEach(c=>world.byA3[c.cca3]=c);
+  if(!window.Globe)await loadScript("https://cdn.jsdelivr.net/npm/globe.gl");
+  let geo=null;for(const u of GEO_URLS){try{geo=await fetch(u).then(r=>{if(!r.ok)throw 0;return r.json()});break}catch(e){}}
+  const el=document.getElementById("globe");
+  const g=Globe()(el).globeImageUrl("https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg").bumpImageUrl("https://unpkg.com/three-globe/example/img/earth-topology.png")
+   .backgroundColor("rgba(0,0,0,0)").showAtmosphere(true)
+   .polygonsData(geo?geo.features:[]).polygonSideColor(()=>"rgba(0,0,0,0)").polygonsTransitionDuration(300)
+   .onPolygonClick(f=>{const c=world.byA3[a3Of(f)];if(c)showPlace({kind:"country",country:c})})
+   .pointsData([]).pointColor(()=>"#ffd000").pointAltitude(0.15).pointRadius(0.4)
+   .labelsData([]).labelText(d=>d.name).labelSize(1.3).labelDotRadius(0.45).labelColor(()=>"#ffffff").labelAltitude(0.16)
+   .pointOfView({lat:25,lng:10,altitude:2.3});
+  world.g=g;polyStyle();sizeGlobe();
+  worldMsg(geo?"":"Country borders could not load, but search and the info card still work.");
+ }catch(e){worldMsg("The 3D globe could not load here ("+e.message+"). Search still works.")}
+ world.loading=false}
+const worldPause=()=>{if(world.g)world.g.pauseAnimation()};
+window.addEventListener("resize",()=>{if(world.g)sizeGlobe()});
+const altFor=a=>a>5e6?2.3:a>1e6?1.8:a>1e5?1.3:0.9;
+function showPlace(r){const box=document.getElementById("gcard");
+ if(!r||r.error){box.innerHTML=`<p class="meta">${esc(r&&r.error||"Nothing found")}</p>`;return}
+ const c=r.country||{},ll=(a,b)=>Number(a).toFixed(4)+", "+Number(b).toFixed(4),city=r.kind==="city"?r.city:null;
+ world.sel=c.cca3?c:null;world.place=city;
+ const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(c.lat,c.lng)]];
+ box.innerHTML=`<table class="tbl notranslate">${rows.filter(x=>x[1]).map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1])}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
+ if(world.g){polyStyle();const m=city?[{lat:city.lat,lng:city.lng,name:city.name}]:[];world.g.pointsData(m).labelsData(m);
+  if(city)world.g.pointOfView({lat:city.lat,lng:city.lng,altitude:0.5},1600);else world.g.pointOfView({lat:c.lat,lng:c.lng,altitude:altFor(c.area)},1600)}
+ render()}
+function worldSearch(){const q=(document.getElementById("gq").value||"").trim();if(q.length<2)return;
+ fetch("/api/place?q="+encodeURIComponent(q)).then(r=>r.json()).then(showPlace).catch(()=>showPlace({error:"Search is unavailable right now"}))}
+// stories whose headline names the selected country (case-sensitive, whole words)
+function worldNewsList(){const c=world.sel;if(!c)return [];
+ const names=[c.name,...(ALIAS[c.name]||[])].map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
+ const rx=new RegExp("(^|[^A-Za-z])(?:"+names.join("|")+")($|[^A-Za-z])");
+ return news.filter(n=>rx.test(n.title)).sort((a,b)=>b.score-a.score)}
 let feedSig="",lastR=0;
 function ingest(d,first){
  if(known.size===0)first=true;
@@ -1685,7 +2105,7 @@ function ingest(d,first){
  if(fresh.length)notifyNew(fresh);
  const sg=d.slice(0,90).map(n=>n.link+"|"+n.score+"|"+n.cover).join(",");
  const changed=sg!==feedSig||Date.now()-lastR>300000;feedSig=sg; // only redraw when something changed (or every 5 min to refresh "5m ago")
- if(changed&&view!=="alerts"&&view!=="local"&&view!=="stocks"){lastR=Date.now();render()}
+ if(changed&&view!=="alerts"&&view!=="local"&&!inSk()){lastR=Date.now();render()}
 }
 function load(first){fetch("/api/news").then(r=>r.json()).then(d=>ingest(d,first)).catch(()=>{if(first)document.getElementById("status").textContent="Could not load news."})}
 function checkGoals(d){const cur={};
@@ -1712,6 +2132,22 @@ function openReader(n){clearInterval(matchTimer);matchTimer=null;mkey="";const d
   if(a)a.textContent=t;if(c)c.textContent="Preview text from "+n.source+"'s page (the description the publisher shows when a story is shared). This is not the full article."};
  if(prevCache[n.link]!==undefined)apply(prevCache[n.link]);
  else if(cur<580)fetch("/api/preview?url="+encodeURIComponent(n.link)).then(r=>r.json()).then(d=>{prevCache[n.link]=d.text||"";apply(prevCache[n.link])}).catch(()=>{})}
+// swipe left on a popup (story or match) to close it
+(function(){const R=document.getElementById("reader");let x0=0,y0=0,t0=0,mode=0,rdEl=null;
+ const reset=el=>{el.style.transition="transform .18s ease-out,opacity .18s";el.style.transform="";el.style.opacity=""};
+ R.addEventListener("touchstart",e=>{rdEl=null;if(!R.classList.contains("show")||e.touches.length!==1)return;
+  if(e.target.closest&&e.target.closest("video,iframe,input,textarea,select"))return; // do not steal drags on the video bar etc.
+  const t=e.touches[0];if(t.clientX<24||t.clientX>window.innerWidth-24)return; // leave the phone's own edge gestures alone
+  x0=t.clientX;y0=t.clientY;t0=Date.now();mode=0;rdEl=R.querySelector(".rd")},{passive:true});
+ R.addEventListener("touchmove",e=>{if(!rdEl||e.touches.length!==1)return;const t=e.touches[0],dx=t.clientX-x0,dy=t.clientY-y0;
+  if(mode===0){if(Math.abs(dx)>12&&Math.abs(dx)>Math.abs(dy)*1.5)mode=dx<0?1:2;else if(Math.abs(dy)>12)mode=3}
+  if(mode===1){rdEl.style.transition="none";rdEl.style.transform="translateX("+dx+"px)";rdEl.style.opacity=String(Math.max(.3,1+dx/400))}},{passive:true});
+ R.addEventListener("touchend",e=>{if(!rdEl)return;const el=rdEl;rdEl=null;if(mode!==1)return;
+  const dx=e.changedTouches[0].clientX-x0,fast=Date.now()-t0<350&&dx<-50;
+  if(dx<-100||fast){el.style.transition="transform .18s ease-out,opacity .18s";el.style.transform="translateX(-110%)";el.style.opacity="0";
+   setTimeout(()=>{closeReader();el.style.transition=el.style.transform=el.style.opacity=""},170)}else reset(el)},{passive:true});
+ R.addEventListener("touchcancel",()=>{if(rdEl&&mode===1)reset(rdEl);rdEl=null},{passive:true});
+})();
 document.addEventListener("keydown",e=>{if(e.key==="Escape")closeReader()});
 // ---- match details: loaded when you tap a game; a live game refreshes every 20s and the timer stops when the popup closes
 function openMatch(key){
@@ -1743,8 +2179,9 @@ function wkHtml(w,tb){if(!w)return "";const now=Date.now()/1000,nx=w.sessions.fi
   const res=done&&s.results&&s.results.length?`<details class="also"><summary>Final results (top 10)</summary>${tb(q?["#","Driver","Team","Best"]:["#","Driver","Team","Time","Pts"],s.results.slice(0,10).map(r=>q?[r.pos,r.name,r.team,r.time]:[r.pos,r.name,r.team,r.time,r.points]))}</details>`:"";
   return `<div class="row"><b>${esc(s.name)}</b> <span class="meta">${when} · ${tag}</span>${res}</div>`}).join("")}
 let f1live=null,f1sig="";
+const lapTxt=l=>{const n=Number(l.lap);if(!n)return "";if(!l.total)return " · Lap "+n;const left=l.total-n;return " · Lap "+n+" of "+l.total+(left>0?" · "+left+" to go":left===0?" · final lap":"")};
 function f1LiveHtml(){const l=f1live&&f1live.live;if(!l)return "";
- return `<div class="livecov"><h3 class="lg"><span class="livedot"></span>Live now · ${esc(l.name)}${l.lap?" · Lap "+esc(l.lap):""}</h3>
+ return `<div class="livecov"><h3 class="lg"><span class="livedot"></span>Live now · ${esc(l.name)}${lapTxt(l)}</h3>
  <table class="tbl notranslate"><tr><th>#</th><th>Driver</th></tr>${l.rows.map(r=>`<tr><td>${r.pos}</td><td>${esc(r.name)}</td></tr>`).join("")}</table>
  <p class="meta">Running order from ESPN, refreshed every 10 seconds. Gaps and tyres are not available from free sources.</p></div>`}
 function loadF1Live(){fetch("/api/f1live").then(r=>r.json()).then(d=>{const sg=JSON.stringify(d.live||null);f1live=d;
@@ -1811,6 +2248,14 @@ class H(BaseHTTPRequestHandler):
             body, ctype = MANIFEST, "application/manifest+json"
         elif self.path.startswith("/icon-"):
             body, ctype = make_icon(self.path.split("/icon-", 1)[1].split(".")[0]), "image/png"
+        elif self.path.startswith("/api/countries"):
+            body, ctype = json.dumps(countries_api()).encode(), "application/json"
+        elif self.path.startswith("/api/place"):
+            body, ctype = json.dumps(place_api(self.path)).encode(), "application/json"
+        elif self.path.startswith("/api/cryptonews"):
+            body, ctype = json.dumps(crypto_news()).encode(), "application/json"
+        elif self.path.startswith("/api/movers"):
+            body, ctype = json.dumps(movers_api(self.path)).encode(), "application/json"
         elif self.path.startswith("/api/stocknews"):
             body, ctype = json.dumps(stocknews_api(self.path)).encode(), "application/json"
         elif self.path.startswith("/api/stocksearch"):

@@ -644,6 +644,7 @@ def fetch_league(lg):
                     "league": name, "lkey": name, "sport": sport, "rank": rank, "id": ev["id"], "date": ev["date"], "path": path,
                     "state": st["state"], "detail": st.get("shortDetail", ""),
                     "home": t["home"]["team"].get("displayName", ""), "away": t["away"]["team"].get("displayName", ""),
+                    "h_logo": t["home"]["team"].get("logo", ""), "a_logo": t["away"]["team"].get("logo", ""),
                     "h_score": t["home"].get("score", ""), "a_score": t["away"].get("score", ""),
                 })
             except Exception:
@@ -913,6 +914,55 @@ def broadcaster_link(name):
     return next((u for k, u in BROADCASTERS.items() if k in n), "")
 
 
+def team_logo(c):
+    t = (c or {}).get("team") or {}
+    u = t.get("logo") or next((x.get("href") for x in (t.get("logos") or []) if isinstance(x, dict) and x.get("href")), "")
+    return u if str(u).startswith("https://") else ""
+
+
+def clean_short(e):
+    s = (e.get("shortText") or "").strip()
+    return re.sub(r"\s*(Goal|Yellow Card|Red Card|Substitution|Penalty).*$", "", s, flags=re.I).strip()
+
+
+def parse_event(e, soccer, aid, away_name):
+    """One key event as a short row: minute, icon, side (h/a), who, a small second line (assist or 'for X'), and the full text for tapping."""
+    t = (pick(e, "type", "text", default="") or "").lower()
+    text = (e.get("text") or "").strip()
+    per = pick(e, "period", "number")
+    clock = pick(e, "clock", "displayValue", default="") or (f"P{per}" if per else "")
+    tid = str(pick(e, "team", "id", default=""))
+    side = "a" if (tid and tid == aid) or (not tid and pick(e, "team", "displayName") == away_name) else "h"
+    parts = [n for n in (pick(p, "athlete", "displayName") or pick(p, "athlete", "shortName") for p in (e.get("participants") or []) if isinstance(p, dict)) if n]
+    base = {"t": clock, "s": side, "tx": text[:500]}
+    if not soccer:  # basketball, american football...: scoring plays, short text only
+        return {**base, "k": "other", "i": "•", "w": (e.get("shortText") or text)[:90], "x": ""}
+    if "goal" in t or ("penalty" in t and "scored" in t):
+        tag = " (og)" if "own" in t else " (pen)" if "penalty" in t else ""
+        m = re.search(r"\d\.\s+([^().]+?)\s*\(", text)
+        who = parts[0] if parts else (m.group(1).strip() if m else clean_short(e) or "Goal")
+        am = re.search(r"Assisted by ([^.]+?)(?: with | following | after |\.|$)", text)
+        assist = parts[1] if len(parts) > 1 and not tag else (am.group(1).strip() if am else "")
+        return {**base, "k": "goal", "i": "⚽", "w": who + tag, "x": ("Assist: " + assist) if assist else ""}
+    if "yellow" in t or re.search(r"\bred\b", t):
+        m = re.match(r"\s*([^()]+?)\s*\(", text)
+        who = parts[0] if parts else (m.group(1).strip() if m else clean_short(e) or "Card")
+        return {**base, "k": "card", "i": "🟨" if "yellow" in t else "🟥", "w": who, "x": ""}
+    if "substitution" in t:
+        m = re.search(r"([^.]+?) replaces ([^.]+)", text)
+        if m:
+            return {**base, "k": "sub", "i": "🔁", "w": m.group(1).strip(), "x": "for " + m.group(2).strip()}
+        return {**base, "k": "sub", "i": "🔁", "w": parts[0] if parts else (clean_short(e) or "Substitution"), "x": ("for " + parts[1]) if len(parts) > 1 else ""}
+    if "penalty" in t:  # missed or saved
+        return {**base, "k": "other", "i": "✖", "w": parts[0] if parts else (clean_short(e) or "Penalty"), "x": "penalty missed"}
+    return None  # kick-off, half-time, etc. are not key events
+
+
+def minute_key(ev):
+    m = re.match(r"\s*(\d+)'?\s*(?:\+\s*(\d+))?", ev.get("t") or "")
+    return (int(m.group(1)), int(m.group(2) or 0)) if m else (999, 0)
+
+
 def parse_match(data):
     comp = (pick(data, "header", "competitions") or [{}])[0]
     cs = {c.get("homeAway"): c for c in comp.get("competitors", [])}
@@ -920,15 +970,15 @@ def parse_match(data):
     out = {"league": pick(data, "header", "league", "name", default="") or "", "home": pick(h, "team", "displayName", default=""),
            "away": pick(a, "team", "displayName", default=""), "hs": h.get("score", ""), "as": a.get("score", ""),
            "status": pick(comp, "status", "type", "detail", default=""), "venue": pick(data, "gameInfo", "venue", "fullName", default="")}
-    src = data.get("keyEvents") or data.get("scoringPlays") or [x for x in data.get("plays", []) if x.get("scoringPlay")]
-    evs = []
-    for e in src:
-        kind = (pick(e, "type", "text", default="") or "").lower()
-        per = pick(e, "period", "number")
-        evs.append({"t": pick(e, "clock", "displayValue", default="") or (f"P{per}" if per else ""),
-                    "i": "⚽" if "goal" in kind else "🟨" if "yellow" in kind else "🟥" if "red" in kind else "🔁" if "substitution" in kind else "•",
-                    "x": e.get("text") or e.get("shortText") or pick(e, "type", "text", default="")})
-    out["events"] = evs[-40:]
+    out["hl"], out["al"] = team_logo(h), team_logo(a)
+    keyev = data.get("keyEvents")
+    src = keyev or data.get("scoringPlays") or [x for x in data.get("plays", []) if x.get("scoringPlay")]
+    aid = str(pick(a, "team", "id", default=""))
+    evs = [ev for ev in (parse_event(e, bool(keyev), aid, out["away"]) for e in src) if ev]
+    out["soccer"] = bool(keyev)
+    if keyev:
+        evs.sort(key=minute_key)  # stable, so same-minute events keep ESPN's order
+    out["events"] = evs[-60:] if keyev else evs[-40:]
     com = [{"t": pick(c, "time", "displayValue", default=""), "x": c.get("text", "")} for c in data.get("commentary", []) if c.get("text")]
     if not com:
         com = [{"t": " ".join(str(x) for x in [pick(p_, "period", "number", default=""), pick(p_, "clock", "displayValue", default="")] if x),
@@ -1061,15 +1111,15 @@ wx_cache, wx_lock = {}, threading.Lock()
 wx_sem = threading.Semaphore(2)  # at most 2 forecast requests at the same time (the free service rejects bursts)
 
 
-def om_get(url):
-    return json.loads(urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 WorldNewsHub"}), timeout=8).read())
+def om_get(url, timeout=8):
+    return json.loads(urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0 WorldNewsHub"}), timeout=timeout).read())
 
 
 def get_weather(lat, lon):
     key = (round(lat, 2), round(lon, 2))
     with wx_lock:
         c = wx_cache.get(key)
-    if c and time.time() - c[0] < 600:
+    if c and time.time() - c[0] < 1200:
         return c[1]
     url = ("https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s&current=temperature_2m,apparent_temperature,"
            "relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,"
@@ -1082,6 +1132,8 @@ def get_weather(lat, lon):
                 break
             except Exception as e:
                 err = e
+                if "429" in str(e):
+                    break  # too many requests: retrying right away only makes it worse
                 time.sleep(1 + attempt)
     if d is None:
         if c and time.time() - c[0] < 6 * 3600:  # show the last good forecast instead of an error
@@ -1421,9 +1473,234 @@ def crypto_news():
     return out[:60]
 
 
-# ---------- World tab: countries (REST Countries) and places (OpenStreetMap Nominatim) ----------
-countries_cache, countries_lock = {"t": 0, "data": []}, threading.Lock()
+# ---------- Globe tab: countries (REST Countries, with a built-in backup list) and places (OpenStreetMap Nominatim) ----------
+countries_cache, countries_lock = {"t": 0, "data": [], "live": False}, threading.Lock()
 nom_cache, nom_lock, nom_last = {}, threading.Lock(), [0.0]
+
+# name|ISO2|ISO3|capital|continent|lat|lng|area in thousand km2   (backup used when the live country service is down)
+STATIC_COUNTRIES = """Afghanistan|AF|AFG|Kabul|AS|33|65|652
+Albania|AL|ALB|Tirana|EU|41|20|29
+Algeria|DZ|DZA|Algiers|AF|28|3|2382
+Andorra|AD|AND|Andorra la Vella|EU|42.5|1.5|0.5
+Angola|AO|AGO|Luanda|AF|-12.5|18.5|1247
+Antigua and Barbuda|AG|ATG|Saint John's|NA|17.05|-61.8|0.4
+Argentina|AR|ARG|Buenos Aires|SA|-34|-64|2780
+Armenia|AM|ARM|Yerevan|AS|40|45|30
+Australia|AU|AUS|Canberra|OC|-27|133|7692
+Austria|AT|AUT|Vienna|EU|47.3|13.3|84
+Azerbaijan|AZ|AZE|Baku|AS|40.5|47.5|87
+Bahamas|BS|BHS|Nassau|NA|24.25|-76|14
+Bahrain|BH|BHR|Manama|AS|26|50.5|0.8
+Bangladesh|BD|BGD|Dhaka|AS|24|90|148
+Barbados|BB|BRB|Bridgetown|NA|13.2|-59.5|0.4
+Belarus|BY|BLR|Minsk|EU|53|28|208
+Belgium|BE|BEL|Brussels|EU|50.8|4|31
+Belize|BZ|BLZ|Belmopan|NA|17.25|-88.75|23
+Benin|BJ|BEN|Porto-Novo|AF|9.5|2.25|115
+Bhutan|BT|BTN|Thimphu|AS|27.5|90.5|38
+Bolivia|BO|BOL|Sucre|SA|-17|-65|1099
+Bosnia and Herzegovina|BA|BIH|Sarajevo|EU|44|18|51
+Botswana|BW|BWA|Gaborone|AF|-22|24|582
+Brazil|BR|BRA|Brasília|SA|-10|-55|8516
+Brunei|BN|BRN|Bandar Seri Begawan|AS|4.5|114.7|6
+Bulgaria|BG|BGR|Sofia|EU|43|25|111
+Burkina Faso|BF|BFA|Ouagadougou|AF|13|-2|272
+Burundi|BI|BDI|Gitega|AF|-3.5|30|28
+Cambodia|KH|KHM|Phnom Penh|AS|13|105|181
+Cameroon|CM|CMR|Yaoundé|AF|6|12|476
+Canada|CA|CAN|Ottawa|NA|60|-95|9985
+Cape Verde|CV|CPV|Praia|AF|16|-24|4
+Central African Republic|CF|CAF|Bangui|AF|7|21|623
+Chad|TD|TCD|N'Djamena|AF|15|19|1284
+Chile|CL|CHL|Santiago|SA|-30|-71|756
+China|CN|CHN|Beijing|AS|35|105|9707
+Colombia|CO|COL|Bogotá|SA|4|-72|1142
+Comoros|KM|COM|Moroni|AF|-12.2|44.25|2
+Costa Rica|CR|CRI|San José|NA|10|-84|51
+Croatia|HR|HRV|Zagreb|EU|45.2|15.5|57
+Cuba|CU|CUB|Havana|NA|21.5|-80|110
+Cyprus|CY|CYP|Nicosia|EU|35|33|9
+Czechia|CZ|CZE|Prague|EU|49.75|15.5|79
+DR Congo|CD|COD|Kinshasa|AF|0|25|2345
+Denmark|DK|DNK|Copenhagen|EU|56|10|43
+Djibouti|DJ|DJI|Djibouti|AF|11.5|43|23
+Dominica|DM|DMA|Roseau|NA|15.4|-61.3|0.8
+Dominican Republic|DO|DOM|Santo Domingo|NA|19|-70.7|49
+Ecuador|EC|ECU|Quito|SA|-2|-77.5|284
+Egypt|EG|EGY|Cairo|AF|27|30|1002
+El Salvador|SV|SLV|San Salvador|NA|13.8|-88.9|21
+Equatorial Guinea|GQ|GNQ|Malabo|AF|2|10|28
+Eritrea|ER|ERI|Asmara|AF|15|39|118
+Estonia|EE|EST|Tallinn|EU|59|26|45
+Eswatini|SZ|SWZ|Mbabane|AF|-26.5|31.5|17
+Ethiopia|ET|ETH|Addis Ababa|AF|8|38|1104
+Fiji|FJ|FJI|Suva|OC|-18|175|18
+Finland|FI|FIN|Helsinki|EU|64|26|338
+France|FR|FRA|Paris|EU|46|2|551
+Gabon|GA|GAB|Libreville|AF|-1|11.75|268
+Gambia|GM|GMB|Banjul|AF|13.5|-15.5|11
+Georgia|GE|GEO|Tbilisi|AS|42|43.5|70
+Germany|DE|DEU|Berlin|EU|51|9|358
+Ghana|GH|GHA|Accra|AF|8|-2|239
+Greece|GR|GRC|Athens|EU|39|22|132
+Grenada|GD|GRD|St. George's|NA|12.1|-61.7|0.3
+Guatemala|GT|GTM|Guatemala City|NA|15.5|-90.25|109
+Guinea|GN|GIN|Conakry|AF|11|-10|246
+Guinea-Bissau|GW|GNB|Bissau|AF|12|-15|36
+Guyana|GY|GUY|Georgetown|SA|5|-59|215
+Haiti|HT|HTI|Port-au-Prince|NA|19|-72.4|28
+Honduras|HN|HND|Tegucigalpa|NA|15|-86.5|112
+Hungary|HU|HUN|Budapest|EU|47|20|93
+Iceland|IS|ISL|Reykjavik|EU|65|-18|103
+India|IN|IND|New Delhi|AS|20|77|3287
+Indonesia|ID|IDN|Jakarta|AS|-5|120|1905
+Iran|IR|IRN|Tehran|AS|32|53|1648
+Iraq|IQ|IRQ|Baghdad|AS|33|44|438
+Ireland|IE|IRL|Dublin|EU|53|-8|70
+Israel|IL|ISR|Jerusalem|AS|31.5|34.75|22
+Italy|IT|ITA|Rome|EU|42.8|12.8|301
+Ivory Coast|CI|CIV|Yamoussoukro|AF|8|-5|322
+Jamaica|JM|JAM|Kingston|NA|18.25|-77.5|11
+Japan|JP|JPN|Tokyo|AS|36|138|378
+Jordan|JO|JOR|Amman|AS|31|36|89
+Kazakhstan|KZ|KAZ|Astana|AS|48|68|2725
+Kenya|KE|KEN|Nairobi|AF|1|38|580
+Kiribati|KI|KIR|South Tarawa|OC|1.4|173|0.8
+Kosovo|XK|XKX|Pristina|EU|42.6|20.9|11
+Kuwait|KW|KWT|Kuwait City|AS|29.5|45.75|18
+Kyrgyzstan|KG|KGZ|Bishkek|AS|41|75|200
+Laos|LA|LAO|Vientiane|AS|18|105|237
+Latvia|LV|LVA|Riga|EU|57|25|65
+Lebanon|LB|LBN|Beirut|AS|33.8|35.8|10
+Lesotho|LS|LSO|Maseru|AF|-29.5|28.5|30
+Liberia|LR|LBR|Monrovia|AF|6.5|-9.5|111
+Libya|LY|LBY|Tripoli|AF|25|17|1760
+Liechtenstein|LI|LIE|Vaduz|EU|47.2|9.5|0.2
+Lithuania|LT|LTU|Vilnius|EU|56|24|65
+Luxembourg|LU|LUX|Luxembourg|EU|49.75|6.2|2.6
+Madagascar|MG|MDG|Antananarivo|AF|-20|47|587
+Malawi|MW|MWI|Lilongwe|AF|-13.5|34|118
+Malaysia|MY|MYS|Kuala Lumpur|AS|2.5|112.5|331
+Maldives|MV|MDV|Malé|AS|3.25|73|0.3
+Mali|ML|MLI|Bamako|AF|17|-4|1240
+Malta|MT|MLT|Valletta|EU|35.9|14.4|0.3
+Marshall Islands|MH|MHL|Majuro|OC|9|168|0.2
+Mauritania|MR|MRT|Nouakchott|AF|20|-12|1031
+Mauritius|MU|MUS|Port Louis|AF|-20.3|57.6|2
+Mexico|MX|MEX|Mexico City|NA|23|-102|1964
+Micronesia|FM|FSM|Palikir|OC|6.9|158.2|0.7
+Moldova|MD|MDA|Chișinău|EU|47|29|34
+Monaco|MC|MCO|Monaco|EU|43.7|7.4|0.002
+Mongolia|MN|MNG|Ulaanbaatar|AS|46|105|1564
+Montenegro|ME|MNE|Podgorica|EU|42.5|19.3|14
+Morocco|MA|MAR|Rabat|AF|32|-5|447
+Mozambique|MZ|MOZ|Maputo|AF|-18.25|35|801
+Myanmar|MM|MMR|Naypyidaw|AS|22|98|677
+Namibia|NA|NAM|Windhoek|AF|-22|17|825
+Nauru|NR|NRU|Yaren|OC|-0.5|166.9|0.02
+Nepal|NP|NPL|Kathmandu|AS|28|84|148
+Netherlands|NL|NLD|Amsterdam|EU|52.5|5.75|42
+New Zealand|NZ|NZL|Wellington|OC|-41|174|268
+Nicaragua|NI|NIC|Managua|NA|13|-85|130
+Niger|NE|NER|Niamey|AF|16|8|1267
+Nigeria|NG|NGA|Abuja|AF|10|8|924
+North Korea|KP|PRK|Pyongyang|AS|40|127|121
+North Macedonia|MK|MKD|Skopje|EU|41.8|22|26
+Norway|NO|NOR|Oslo|EU|62|10|386
+Oman|OM|OMN|Muscat|AS|21|57|310
+Pakistan|PK|PAK|Islamabad|AS|30|70|882
+Palau|PW|PLW|Ngerulmud|OC|7.5|134.5|0.5
+Palestine|PS|PSE|Ramallah|AS|31.9|35.2|6
+Panama|PA|PAN|Panama City|NA|9|-80|76
+Papua New Guinea|PG|PNG|Port Moresby|OC|-6|147|463
+Paraguay|PY|PRY|Asunción|SA|-23|-58|407
+Peru|PE|PER|Lima|SA|-10|-76|1285
+Philippines|PH|PHL|Manila|AS|13|122|300
+Poland|PL|POL|Warsaw|EU|52|20|313
+Portugal|PT|PRT|Lisbon|EU|39.5|-8|92
+Qatar|QA|QAT|Doha|AS|25.5|51.25|12
+Republic of the Congo|CG|COG|Brazzaville|AF|-1|15|342
+Romania|RO|ROU|Bucharest|EU|46|25|238
+Russia|RU|RUS|Moscow|EU|60|100|17098
+Rwanda|RW|RWA|Kigali|AF|-2|30|26
+Saint Kitts and Nevis|KN|KNA|Basseterre|NA|17.3|-62.75|0.3
+Saint Lucia|LC|LCA|Castries|NA|13.9|-61|0.6
+Saint Vincent and the Grenadines|VC|VCT|Kingstown|NA|13.25|-61.2|0.4
+Samoa|WS|WSM|Apia|OC|-13.6|-172.3|3
+San Marino|SM|SMR|San Marino|EU|43.8|12.4|0.06
+São Tomé and Príncipe|ST|STP|São Tomé|AF|1|7|1
+Saudi Arabia|SA|SAU|Riyadh|AS|25|45|2150
+Senegal|SN|SEN|Dakar|AF|14|-14|197
+Serbia|RS|SRB|Belgrade|EU|44|21|88
+Seychelles|SC|SYC|Victoria|AF|-4.6|55.7|0.5
+Sierra Leone|SL|SLE|Freetown|AF|8.5|-11.5|72
+Singapore|SG|SGP|Singapore|AS|1.4|103.8|0.7
+Slovakia|SK|SVK|Bratislava|EU|48.7|19.5|49
+Slovenia|SI|SVN|Ljubljana|EU|46.1|14.8|20
+Solomon Islands|SB|SLB|Honiara|OC|-8|159|29
+Somalia|SO|SOM|Mogadishu|AF|10|49|638
+South Africa|ZA|ZAF|Pretoria|AF|-29|24|1221
+South Korea|KR|KOR|Seoul|AS|37|127.5|100
+South Sudan|SS|SSD|Juba|AF|7|30|620
+Spain|ES|ESP|Madrid|EU|40|-4|506
+Sri Lanka|LK|LKA|Colombo|AS|7|81|66
+Sudan|SD|SDN|Khartoum|AF|15|30|1862
+Suriname|SR|SUR|Paramaribo|SA|4|-56|164
+Sweden|SE|SWE|Stockholm|EU|62|15|450
+Switzerland|CH|CHE|Bern|EU|47|8|41
+Syria|SY|SYR|Damascus|AS|35|38|185
+Taiwan|TW|TWN|Taipei|AS|23.5|121|36
+Tajikistan|TJ|TJK|Dushanbe|AS|39|71|143
+Tanzania|TZ|TZA|Dodoma|AF|-6|35|945
+Thailand|TH|THA|Bangkok|AS|15|100|513
+Timor-Leste|TL|TLS|Dili|AS|-8.8|125.9|15
+Togo|TG|TGO|Lomé|AF|8|1.2|57
+Tonga|TO|TON|Nuku'alofa|OC|-20|-175|0.7
+Trinidad and Tobago|TT|TTO|Port of Spain|NA|11|-61|5
+Tunisia|TN|TUN|Tunis|AF|34|9|164
+Turkey|TR|TUR|Ankara|AS|39|35|784
+Turkmenistan|TM|TKM|Ashgabat|AS|40|60|488
+Tuvalu|TV|TUV|Funafuti|OC|-8|178|0.03
+Uganda|UG|UGA|Kampala|AF|1|32|242
+Ukraine|UA|UKR|Kyiv|EU|49|32|604
+United Arab Emirates|AE|ARE|Abu Dhabi|AS|24|54|84
+United Kingdom|GB|GBR|London|EU|54|-2|243
+United States|US|USA|Washington, D.C.|NA|38|-97|9372
+Uruguay|UY|URY|Montevideo|SA|-33|-56|176
+Uzbekistan|UZ|UZB|Tashkent|AS|41|64|447
+Vanuatu|VU|VUT|Port Vila|OC|-16|167|12
+Vatican City|VA|VAT|Vatican City|EU|41.9|12.45|0.0004
+Venezuela|VE|VEN|Caracas|SA|8|-66|916
+Vietnam|VN|VNM|Hanoi|AS|16|106|331
+Yemen|YE|YEM|Sana'a|AS|15|48|528
+Zambia|ZM|ZMB|Lusaka|AF|-15|30|753
+Zimbabwe|ZW|ZWE|Harare|AF|-20|30|391"""
+CONT = {"AF": "Africa", "AS": "Asia", "EU": "Europe", "NA": "North America", "SA": "South America", "OC": "Oceania"}
+# other common names (English, German, Italian) so the backup list finds countries the way people type them
+STATIC_ALIASES = {"US": "usa,america,united states of america,vereinigte staaten,stati uniti,amerika", "GB": "uk,britain,great britain,england,grossbritannien,vereinigtes konigreich,regno unito,gran bretagna",
+                  "CZ": "czech republic,tschechien,cechia,repubblica ceca", "TR": "turkiye,turkei,turchia", "MM": "burma,birma", "CI": "cote divoire,elfenbeinkuste,costa davorio",
+                  "CD": "democratic republic of the congo,congo kinshasa,demokratische republik kongo", "CG": "congo brazzaville,kongo", "KR": "korea,sudkorea,corea del sud",
+                  "KP": "nordkorea,corea del nord", "SZ": "swaziland", "MK": "macedonia,nordmazedonien,macedonia del nord", "NL": "holland,niederlande,paesi bassi",
+                  "DE": "deutschland,germania", "AT": "osterreich", "CH": "schweiz,svizzera,suisse", "FR": "frankreich,francia", "ES": "spanien,spagna", "IT": "italien,italia",
+                  "GR": "griechenland,grecia", "EG": "agypten,egitto", "RU": "russland", "PL": "polen,polonia", "HU": "ungarn,ungheria", "SE": "schweden,svezia",
+                  "NO": "norwegen,norvegia", "DK": "danemark,danimarca", "FI": "finnland,finlandia", "BE": "belgien,belgio", "PT": "portugal,portogallo", "IE": "irland,irlanda",
+                  "JP": "giappone", "IN": "indien", "YE": "jemen", "SY": "syrien,siria", "IQ": "irak", "LB": "libanon,libano", "JO": "jordanien,giordania",
+                  "SA": "saudi arabien,arabia saudita", "AE": "uae,vae,emirati arabi uniti,vereinigte arabische emirate", "UA": "ukraine,ucraina", "CN": "volksrepublik china,cina",
+                  "IL": "israele", "IR": "persien", "TW": "formosa", "VA": "vatikan,vaticano", "BA": "bosnien,bosnia", "HR": "kroatien,croazia", "RS": "serbien", "SI": "slowenien,slovenia",
+                  "SK": "slowakei,slovacchia", "RO": "rumanien,romania", "BG": "bulgarien,bulgaria", "LT": "litauen,lituania", "LV": "lettland,lettonia", "EE": "estland,estonia"}
+
+
+def _country(name, a2, a3, cap, cont, lat, lng, area, names, cap_ll=None):
+    n = {norm_name(x) for x in names if x} | {a2.lower(), a3.lower()}
+    return {"name": name, "cca2": a2, "cca3": a3, "capital": cap, "continent": cont, "lat": lat, "lng": lng, "area": area, "cap_ll": cap_ll, "_n": n - {""}}
+
+
+def static_countries():
+    out = []
+    for row in STATIC_COUNTRIES.split("\n"):
+        nm, a2, a3, cap, ct, la, lo, ar = row.split("|")
+        out.append(_country(nm, a2, a3, cap, CONT[ct], float(la), float(lo), float(ar) * 1000, [nm] + STATIC_ALIASES.get(a2, "").split(",")))
+    return out
 
 
 def norm_name(s):
@@ -1436,27 +1713,30 @@ def slim_country(c):
 
 
 def get_countries():
-    """All countries with capital, continent and position. Loaded once a week; each also knows its names in many languages."""
+    """Countries with capital, continent and position. Live data (many language names) when the service answers, otherwise the built-in list."""
     with countries_lock:
         c = countries_cache
-        if c["data"] and time.time() - c["t"] < 7 * 86400:
+        if c["data"] and (c["live"] and time.time() - c["t"] < 7 * 86400 or not c["live"] and time.time() - c["t"] < 600):
             return c["data"]
         try:
-            d = om_get("https://restcountries.com/v3.1/all?fields=name,cca2,cca3,capital,continents,latlng,area,translations,altSpellings")
+            d = om_get("https://restcountries.com/v3.1/all?fields=name,cca2,cca3,capital,capitalInfo,continents,latlng,area,translations,altSpellings", 20)
             out = []
             for x in d:
                 ll = x.get("latlng") or [0, 0]
                 names = {x["name"].get("common", ""), x["name"].get("official", "")}
                 names |= {t.get("common", "") for t in (x.get("translations") or {}).values()}
                 names |= set(x.get("altSpellings") or [])
-                out.append({"name": x["name"].get("common", ""), "cca2": x.get("cca2", ""), "cca3": x.get("cca3", ""),
-                            "capital": (x.get("capital") or [""])[0], "continent": (x.get("continents") or [""])[0],
-                            "lat": ll[0], "lng": ll[1], "area": x.get("area") or 0,
-                            "_n": ({norm_name(n) for n in names if n} | {x.get("cca2", "").lower(), x.get("cca3", "").lower()}) - {""}})
-            if out:
-                c["data"], c["t"] = out, time.time()
+                capll = (x.get("capitalInfo") or {}).get("latlng")
+                out.append(_country(x["name"].get("common", ""), x.get("cca2", ""), x.get("cca3", ""), (x.get("capital") or [""])[0],
+                                    (x.get("continents") or [""])[0], ll[0], ll[1], x.get("area") or 0, names, capll))
+            if len(out) > 150:
+                c["data"], c["t"], c["live"] = out, time.time(), True
+                return out
         except Exception as e:
-            print("countries failed:", e)
+            print("countries failed (using the built-in list):", e)
+        if not c["data"] or c["live"]:
+            c["data"], c["live"] = static_countries(), False
+        c["t"] = time.time()
         return c["data"]
 
 
@@ -1485,8 +1765,26 @@ def countries_api():
     return [slim_country(c) for c in get_countries()]
 
 
+def capital_point(c):
+    """The capital with its position, so the globe can always show it. Uses the live data, otherwise looks the city up once."""
+    name = (c or {}).get("capital") or ""
+    if not name:
+        return None
+    ll = c.get("cap_ll")
+    if not ll:
+        try:
+            hit = nominatim("%s, %s" % (name, c.get("name", "")))
+            if hit:
+                ll = [float(hit["lat"]), float(hit["lon"])]
+                c["cap_ll"] = ll
+        except Exception as e:
+            print("capital lookup failed:", e)
+    return {"name": name, "lat": ll[0] if ll else None, "lng": ll[1] if ll else None}
+
+
 def place_api(path):
     q = parse_qs(urlparse(path).query).get("q", [""])[0].strip()[:80]
+    q = " ".join(dict.fromkeys(q.split()))  # "yemen yemen" -> "yemen"
     if len(q) < 2:
         return {"error": "Type a country or a city"}
     cs = get_countries()
@@ -1494,7 +1792,7 @@ def place_api(path):
     if key:
         for c in cs:
             if key in c["_n"]:
-                return {"kind": "country", "country": slim_country(c)}  # instant: no outside lookup needed
+                return {"kind": "country", "country": slim_country(c), "cap": capital_point(c)}  # instant: no outside lookup needed
     try:
         hit = nominatim(q)
     except Exception as e:
@@ -1506,12 +1804,13 @@ def place_api(path):
     cc = (addr.get("country_code") or "").upper()
     host = next((c for c in cs if c["cca2"] == cc), None)
     atype = hit.get("addresstype") or hit.get("type") or ""
-    if atype == "country" and host:
-        return {"kind": "country", "country": slim_country(host)}
-    lat, lng = float(hit["lat"]), float(hit["lon"])
     name = hit.get("name") or (hit.get("display_name") or q).split(",")[0]
+    town = atype in ("city", "town", "village", "suburb", "hamlet", "municipality", "borough", "neighbourhood", "quarter", "city_district")
+    if host and (atype == "country" or (not town and norm_name(name) in host["_n"])):
+        return {"kind": "country", "country": slim_country(host), "cap": capital_point(host)}  # a country is never shown as a city
+    lat, lng = float(hit["lat"]), float(hit["lon"])
     country = slim_country(host) if host else {"name": addr.get("country", ""), "cca2": cc, "cca3": "", "capital": "", "continent": "", "lat": lat, "lng": lng, "area": 0}
-    return {"kind": "city", "city": {"name": name, "lat": lat, "lng": lng, "type": atype}, "country": country}
+    return {"kind": "city", "city": {"name": name, "lat": lat, "lng": lng, "type": atype}, "country": country, "cap": capital_point(host) if host else None}
 
 
 # ---------- how many laps does this race have? (same circuit in the last two seasons) ----------
@@ -1696,6 +1995,14 @@ button:active,a.ext:active{opacity:.7}
 .rd.nomove{animation:none}
 #globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
 #gcard{margin-top:12px}#gcard .tbl th{width:34%}
+.tl{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin:0 6px}.tlb{width:60px;height:60px;object-fit:contain}
+.mh{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;text-align:center;margin:10px 0 6px}.mt{display:flex;flex-direction:column;align-items:center;gap:4px}
+.mn{font-weight:700;font-size:15px;line-height:1.2}.msc{font:700 36px/1.1 Georgia,serif}.ms{font-size:13px;color:var(--mut)}
+.sc2{display:grid;grid-template-columns:1fr auto 1fr;gap:6px 12px;font-size:14px;margin:10px 0 4px}.sc2 .r{text-align:right}
+.mm{color:var(--mut);font-size:12px}.kwrap{border-bottom:1px solid var(--bd)}
+.kev{display:flex;align-items:center;gap:10px;padding:9px 2px;cursor:pointer}.kev .mm{min-width:46px}.kev .kn{flex:1;font-size:15px}.kev .ki{font-size:18px}
+.kev.away{flex-direction:row-reverse;text-align:right}.ktx{font-size:14px;color:var(--mut);line-height:1.5;padding:2px 8px 12px}
+.sb{margin:9px 0}.sbt{display:flex;justify-content:space-between;font-size:14px;font-weight:600}.sbb{height:6px;border-radius:3px;background:var(--ac);overflow:hidden;margin-top:4px}.sbb i{display:block;height:100%;background:var(--mut)}
 </style></head><body>
 <header class="mast">
  <div class="mast-top">
@@ -1776,10 +2083,11 @@ document.addEventListener("click",e=>{if(e.target.id==="reader"){closeReader();r
  if(b.dataset.a==="closereader"){closeReader();return}
  if(b.dataset.a==="gosports"){go("sports",null,"scores");return}
  if(b.dataset.a==="wsearch"){const q=(document.getElementById("wq").value||"").trim();
-  if(q.length>1)fetch("/api/geocode?q="+encodeURIComponent(q)).then(r=>r.json()).then(d=>{wres=d;if(!d.length)toast("No place found");render()});return}
+  if(q.length>1)geoSearch(q);return}
  if(b.dataset.a==="wadd"){const r=wres[+b.dataset.l];if(r&&!places.some(p=>pk(p)===r.lat.toFixed(2)+","+r.lon.toFixed(2))){places.unshift([r.n,r.lat,r.lon]);sv("wn_places",places)}wres=[];loadWx();render();return}
  if(b.dataset.a==="wrm"){const k=decodeURIComponent(b.dataset.l);places=places.filter(p=>pk(p)!==k);sv("wn_places",places);render();return}
  if(b.dataset.a==="fav"){const t=decodeURIComponent(b.dataset.l).toLowerCase(),f=opts.favs||[];opts.favs=f.includes(t)?f.filter(x=>x!==t):[...f,t];sv("wn_opts",opts);render();return}
+ if(b.dataset.a==="kev"){const id=b.dataset.l,t=b.parentElement.querySelector('.ktx[data-id="'+id+'"]');if(t){const on=t.style.display==="none";t.style.display=on?"block":"none";on?mOpen.add(id):mOpen.delete(id)}return}
  if(b.dataset.a==="match"){openMatch(decodeURIComponent(b.dataset.l));return}
  if(b.dataset.a==="stsport"){stSport=decodeURIComponent(b.dataset.l);stPath="";render();return}
  if(b.dataset.a==="f1more"){f1ten=!f1ten;render();return}
@@ -1815,7 +2123,7 @@ function loadArchive(){fetch("/api/archive").then(r=>r.json()).then(d=>{archive=
 function dayLabel(ts){const d=new Date(ts*1000),t=new Date(),y=new Date(Date.now()-864e5),k=x=>x.toDateString();
  return k(d)===k(t)?"Today":k(d)===k(y)?"Yesterday":d.toLocaleDateString(undefined,{weekday:"long",day:"numeric",month:"long"})}
 const LN={en:"English",de:"Deutsch",it:"Italiano",fr:"Français",es:"Español",pt:"Português"};
-const NAV=["Latest","World","Economics","Sports","Technology","Science","Health","Culture","Arts","History","Local","Weather"];
+const NAV=["Latest","Globe","Economics","Sports","Technology","Science","Health","Culture","Arts","History","Local","Weather"];
 const SP=["All","Football","Basketball","American football","Baseball","Hockey","Tennis"];
 let scores=[],leagues=[],prevSc={},sub="news",health=[],opts={hideNeg:false,pers:true,sport:"All",my:null,...ld("wn_opts",{})},local=ld("wn_local",{kw:[]});
 const SW=new Set("the and for with that this from have has are was were will after over into about says said more than their they what when who how out not but you your its his her new could would year years first amid".split(" "));
@@ -1851,9 +2159,9 @@ function go(v,c,sb){view=v;if(v==="latest")S.cats=c?new Set([c]):new Set();if(sb
 function fromHash(){const h=location.hash.slice(1).split("/"),a=h[0]||"latest";
  if(a==="cat"){view="latest";S.cats=new Set([decodeURIComponent(h[1]||"")])}
  else if(a==="sports"){view="sports";sub=["scores","leagues","f1","standings"].includes(h[1])?h[1]:"news";if(sub==="f1"){loadF1();loadF1Live()}}
- else if(["saved","history","archive","alerts","local","health","weather","stocks","crypto"].includes(a)){view=a;if(a==="archive")loadArchive();if(a==="health")loadHealth();if(a==="weather")loadWx();if(a==="stocks"||a==="crypto"){sk=SK[a];loadStocks()}}
+ else if(["saved","history","archive","alerts","local","health","weather","stocks","crypto","globe"].includes(a)){view=a;if(a==="archive")loadArchive();if(a==="health")loadHealth();if(a==="weather")loadWx();if(a==="stocks"||a==="crypto"){sk=SK[a];loadStocks()}}
  else{view="latest";S.cats=new Set()}}
-window.addEventListener("popstate",()=>{fromHash();render()});
+window.addEventListener("popstate",()=>{if(skipPop){skipPop=false;return}if(popOpen){closeReader(true);return}fromHash();render()});
 function sel(id,list,get,set){const e=document.getElementById(id);e.innerHTML=list.map(v=>`<option value="${v}" ${get()===v?"selected":""}>${v}</option>`).join("");e.onchange=()=>{set(e.value);save();render()}}
 const isFav=t=>(opts.favs||[]).includes(String(t).toLowerCase());
 const star=t=>`<button class="star ${isFav(t)?"on":""}" data-a="fav" data-l="${encodeURIComponent(t)}" title="Favorite team">${isFav(t)?"★":"☆"}</button>`;
@@ -1861,7 +2169,7 @@ function game(g){const live=g.state==="in",done=g.state==="post",d=new Date(g.da
  const t=d.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}),day=d.toLocaleDateString([],{weekday:"short",day:"numeric",month:"short"});
  const mid=g.state==="pre"?t:g.h_score+" – "+g.a_score;
  const gs=live?`<span class="livedot"></span>${esc(g.detail)}`:done?esc(g.detail||"FT")+" · "+day:day;
- return `<div class="game notranslate ${live?"live":""} ${(isFav(g.home)||isFav(g.away))?"pin":""}" ${g.path?`data-a="match" data-l="${encodeURIComponent(g.path+"|"+g.id)}" style="cursor:pointer" title="Tap for match details"`:""}><div class="tm">${star(g.home)}${esc(g.home)}</div><div class="sc">${esc(mid)}</div><div class="tm r">${esc(g.away)}${star(g.away)}</div><div class="gs">${gs}</div></div>`}
+ return `<div class="game notranslate ${live?"live":""} ${(isFav(g.home)||isFav(g.away))?"pin":""}" ${g.path?`data-a="match" data-l="${encodeURIComponent(g.path+"|"+g.id)}" style="cursor:pointer" title="Tap for match details"`:""}><div class="tm">${star(g.home)}${tlogo(g.h_logo)}${esc(g.home)}</div><div class="sc">${esc(mid)}</div><div class="tm r">${esc(g.away)}${tlogo(g.a_logo)}${star(g.away)}</div><div class="gs">${gs}</div></div>`}
 function leagueBlocks(list){const by={};list.forEach(g=>(by[g.league]=by[g.league]||[]).push(g));
  return Object.keys(by).sort((a,b)=>(by[a][0].rank||0)-(by[b][0].rank||0)).map(l=>`<h3 class="lg">${esc(l)}</h3><div class="games">${by[l].map(game).join("")}</div>`).join("")}
 function updateLive(){const live=scores.filter(g=>g.state==="in"&&leagueOn(g.lkey||g.league));
@@ -1881,8 +2189,8 @@ function front(f,cap,showLive){
  return [lvHtml+h,restL]}
 function resetFilters(){S.region=S.tone=S.lang="All";opts.hideNeg=false;query="";const q=document.getElementById("q");if(q)q.value="";save();sv("wn_opts",opts);render()}
 function render(){
- const act=inSk()?"Economics":view==="sports"?"Sports":view==="local"?"Local":view==="weather"?"Weather":view==="latest"?(S.cats.size===0?"Latest":S.cats.size===1?[...S.cats][0]:""):"";
- chips("nav",NAV,v=>v===act,v=>{if(v==="Sports")go("sports",null,"news");else if(v==="Local")go("local");else if(v==="Weather")go("weather");else go("latest",v==="Latest"?null:v)});
+ const act=view==="globe"?"Globe":inSk()?"Economics":view==="sports"?"Sports":view==="local"?"Local":view==="weather"?"Weather":view==="latest"?(S.cats.size===0?"Latest":S.cats.size===1?[...S.cats][0]:""):"";
+ chips("nav",NAV,v=>v===act,v=>{if(v==="Sports")go("sports",null,"news");else if(v==="Local")go("local");else if(v==="Weather")go("weather");else if(v==="Globe")go("globe");else go("latest",v==="Latest"?null:v)});
  const u={saved:"Saved ("+Object.keys(saved).length+")",history:"Reading history ("+hist.length+")",archive:"Archive",alerts:"🔔 Alerts ("+alerts.kw.length+")",health:"Sources"};
  chips("util",[...Object.values(u),"Share saved list"],v=>v===u[view],v=>{const k=Object.keys(u).find(x=>u[x]===v);if(k)go(k);else shareSaved()});
  sel("f-region",REG,()=>S.region,v=>S.region=v);sel("f-tone",TONES,()=>S.tone,v=>S.tone=v);sel("f-lang",["All","English","Deutsch","Italiano","Français","Español","Português"],()=>S.lang,v=>S.lang=v);
@@ -1897,11 +2205,14 @@ function render(){
  const filt=n=>(S.region==="All"||n.region===S.region)&&(S.tone==="All"||n.tone===S.tone)&&(!opts.hideNeg||n.tone!=="negative")&&(S.lang==="All"||LN[n.lang||"en"]===S.lang)&&(!query||n.title.toLowerCase().includes(query));
  const grid=l=>`<div class="grid">${l.map(card).join("")}</div>`;
  hr.style.display="none";rest.innerHTML="";top.className="";updateLive();
- const onWorld=view==="latest"&&S.cats.size===1&&S.cats.has("World"),gb=document.getElementById("globebox");
+ const onWorld=view==="globe",gb=document.getElementById("globebox");
  gb.style.display=onWorld?"block":"none";if(onWorld)worldOpen();else worldPause();
  if(inSk()){
   ht.textContent="Economics";
   top.innerHTML=econTabs(view)+skTabs()+(sk.tab==="movers"?skMovers():skOver());
+  st.textContent="";return}
+ if(view==="globe"){ht.textContent="Globe";const wl=world.sel?worldNewsList():[];
+  top.innerHTML=world.sel?`<h2 class="sec">News about ${esc(world.sel.name)}</h2>`+(wl.length?grid(wl.slice(0,18)):"<p class='meta'>No headlines mention it right now.</p>"):"<p class='meta'>Search a country or a city, or tap a country on the globe, to see news about it.</p>";
   st.textContent="";return}
  if(view==="weather"){
   ht.textContent="Weather";
@@ -1977,8 +2288,7 @@ function render(){
    `<h2 class="sec">Coming up</h2>`+(next.length?leagueBlocks(next.slice(0,80)):"<p class='meta'>Nothing scheduled in the next day.</p>");
   st.textContent=live.length+" live";return}
  const f=ranked(news.filter(n=>filt(n)&&(S.cats.size?S.cats.has(n.category):n.category!=="Crypto"))),[h,restL]=front(f,S.cats.size!==1,S.cats.size===0||S.cats.has("World"));
- const wl=onWorld&&world.sel?worldNewsList():[];
- ht.textContent=act||"Latest";top.innerHTML=(S.cats.size===1&&S.cats.has("Economics")?econTabs("news"):"")+(onWorld&&world.sel?`<h2 class="sec">News about ${esc(world.sel.name)}</h2>`+(wl.length?grid(wl.slice(0,12)):"<p class='meta'>No headlines mention it right now.</p>"):"")+h;
+ ht.textContent=act||"Latest";top.innerHTML=(S.cats.size===1&&S.cats.has("Economics")?econTabs("news"):"")+h;
  hr.style.display=restL.length?"":"none";hr.textContent="More news";rest.innerHTML=grid(restL.slice(0,60));
  st.textContent=f.length+" stories";
 }
@@ -2069,9 +2379,9 @@ async function worldOpen(){
   const g=Globe()(el).globeImageUrl("https://unpkg.com/three-globe/example/img/earth-blue-marble.jpg").bumpImageUrl("https://unpkg.com/three-globe/example/img/earth-topology.png")
    .backgroundColor("rgba(0,0,0,0)").showAtmosphere(true)
    .polygonsData(geo?geo.features:[]).polygonSideColor(()=>"rgba(0,0,0,0)").polygonsTransitionDuration(300)
-   .onPolygonClick(f=>{const c=world.byA3[a3Of(f)];if(c)showPlace({kind:"country",country:c})})
-   .pointsData([]).pointColor(()=>"#ffd000").pointAltitude(0.15).pointRadius(0.4)
-   .labelsData([]).labelText(d=>d.name).labelSize(1.3).labelDotRadius(0.45).labelColor(()=>"#ffffff").labelAltitude(0.16)
+   .onPolygonClick(f=>{const c=world.byA3[a3Of(f)];if(c){document.getElementById("gq").value=c.name;worldSearch()}})
+   .pointsData([]).pointColor(d=>d.color||"#ffd000").pointAltitude(0.15).pointRadius(0.4)
+   .labelsData([]).labelText(d=>d.name).labelSize(1.3).labelDotRadius(0.45).labelColor(d=>d.color||"#ffffff").labelAltitude(0.16)
    .pointOfView({lat:25,lng:10,altitude:2.3});
   world.g=g;polyStyle();sizeGlobe();
   worldMsg(geo?"":"Country borders could not load, but search and the info card still work.");
@@ -2085,8 +2395,8 @@ function showPlace(r){const box=document.getElementById("gcard");
  const c=r.country||{},ll=(a,b)=>Number(a).toFixed(4)+", "+Number(b).toFixed(4),city=r.kind==="city"?r.city:null;
  world.sel=c.cca3?c:null;world.place=city;
  const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(c.lat,c.lng)]];
- box.innerHTML=`<table class="tbl notranslate">${rows.filter(x=>x[1]).map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1])}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
- if(world.g){polyStyle();const m=city?[{lat:city.lat,lng:city.lng,name:city.name}]:[];world.g.pointsData(m).labelsData(m);
+ box.innerHTML=`<table class="tbl notranslate">${rows.filter(x=>x[1]||x[0]==="Capital").map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1]||"—")}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
+ if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:"★ "+r.cap.name,color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:city.name,color:"#ffd000"});world.g.pointsData(m).labelsData(m);
   if(city)world.g.pointOfView({lat:city.lat,lng:city.lng,altitude:0.5},1600);else world.g.pointOfView({lat:c.lat,lng:c.lng,altitude:altFor(c.area)},1600)}
  render()}
 function worldSearch(){const q=(document.getElementById("gq").value||"").trim();if(q.length<2)return;
@@ -2119,53 +2429,66 @@ let readerLink="",prevCache={},matchTimer=null,mkey="";
 function toggleSpeak(n){if(!window.speechSynthesis)return toast("This browser can't read aloud");const s=speechSynthesis;if(s.speaking){s.cancel();return}
  const t=document.getElementById("rdt"),u=new SpeechSynthesisUtterance(n.title+". "+((t&&t.textContent)||n.summary||""));
  u.lang={en:"en-GB",de:"de-DE",it:"it-IT",fr:"fr-FR",es:"es-ES",pt:"pt-PT"}[n.lang||"en"];s.speak(u)}
-function closeReader(){document.getElementById("reader").classList.remove("show");if(document.body)document.body.style.overflow="";if(window.speechSynthesis)speechSynthesis.cancel();clearInterval(matchTimer);matchTimer=null;mkey=""}
+let popOpen=false,skipPop=false;
+function popPush(){if(!popOpen){popOpen=true;try{history.pushState({pop:1},"",location.href)}catch(e){}}}
+function closeReader(fromPop){document.getElementById("reader").classList.remove("show");
+ if(popOpen){popOpen=false;if(!fromPop){try{if(history.state&&history.state.pop){skipPop=true;history.back()}}catch(e){}}}if(document.body)document.body.style.overflow="";if(window.speechSynthesis)speechSynthesis.cancel();clearInterval(matchTimer);matchTimer=null;mkey=""}
 function openReader(n){clearInterval(matchTimer);matchTimer=null;mkey="";const d=new Date(n.ts*1000),body=n.text||n.summary||"";
  document.getElementById("reader").innerHTML=`<div class="rd" lang="${n.lang||"en"}"><button class="act" data-a="closereader" style="float:right">✕ Close</button>${kick(n)}<h2 class="rdh">${esc(n.title)}</h2>${readerMedia(n)}
  <div class="meta">${esc(n.source)} · ${d.toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})} · <span class="t-${n.tone}">${n.tone}</span></div>
  <p class="rdt" id="rdt">${esc(body)||"The publisher did not include any text for this story."}</p>
  <p class="meta" id="rdc">Text from ${esc(n.source)}'s news feed. Publishers only share an excerpt, so this is not the full article.</p>${also(n)}${acts(n)}<div class="acts"><button class="act" data-a="tts" data-l="${encodeURIComponent(n.link)}">🔊 Listen</button></div>
  <p><a class="orig" href="${esc(n.link)}" target="_blank" rel="noopener">${n.video?"Watch the video at ":"Read the full article at "}${esc(n.source)} ↗</a></p></div>`;
- document.getElementById("reader").classList.add("show");if(document.body)document.body.style.overflow="hidden";
+ popPush();document.getElementById("reader").classList.add("show");if(document.body)document.body.style.overflow="hidden";
  const cur=(n.text||n.summary||"").length,cut=!n.text&&(n.summary||"").endsWith("…");readerLink=n.link;
  const apply=t=>{if(readerLink!==n.link||!t||(!cut&&t.length<=cur+20)||t.length<60)return;const a=document.getElementById("rdt"),c=document.getElementById("rdc");
   if(a)a.textContent=t;if(c)c.textContent="Preview text from "+n.source+"'s page (the description the publisher shows when a story is shared). This is not the full article."};
  if(prevCache[n.link]!==undefined)apply(prevCache[n.link]);
  else if(cur<580)fetch("/api/preview?url="+encodeURIComponent(n.link)).then(r=>r.json()).then(d=>{prevCache[n.link]=d.text||"";apply(prevCache[n.link])}).catch(()=>{})}
-// swipe left on a popup (story or match) to close it
+// swipe left on a popup (story or match) to close it; the phone's back gesture or button closes it too
 (function(){const R=document.getElementById("reader");let x0=0,y0=0,t0=0,mode=0,rdEl=null;
  const reset=el=>{el.style.transition="transform .18s ease-out,opacity .18s";el.style.transform="";el.style.opacity=""};
  R.addEventListener("touchstart",e=>{rdEl=null;if(!R.classList.contains("show")||e.touches.length!==1)return;
   if(e.target.closest&&e.target.closest("video,iframe,input,textarea,select"))return; // do not steal drags on the video bar etc.
-  const t=e.touches[0];if(t.clientX<24||t.clientX>window.innerWidth-24)return; // leave the phone's own edge gestures alone
-  x0=t.clientX;y0=t.clientY;t0=Date.now();mode=0;rdEl=R.querySelector(".rd")},{passive:true});
+  const t=e.touches[0];x0=t.clientX;y0=t.clientY;t0=Date.now();mode=0;rdEl=R.querySelector(".rd")},{passive:true});
  R.addEventListener("touchmove",e=>{if(!rdEl||e.touches.length!==1)return;const t=e.touches[0],dx=t.clientX-x0,dy=t.clientY-y0;
-  if(mode===0){if(Math.abs(dx)>12&&Math.abs(dx)>Math.abs(dy)*1.5)mode=dx<0?1:2;else if(Math.abs(dy)>12)mode=3}
-  if(mode===1){rdEl.style.transition="none";rdEl.style.transform="translateX("+dx+"px)";rdEl.style.opacity=String(Math.max(.3,1+dx/400))}},{passive:true});
+  if(mode===0){if(Math.abs(dx)>10&&Math.abs(dx)>Math.abs(dy))mode=1;else if(Math.abs(dy)>10&&Math.abs(dy)>=Math.abs(dx))mode=3}
+  if(mode===1){const m=Math.min(0,dx);rdEl.style.transition="none";rdEl.style.transform="translateX("+m+"px)";rdEl.style.opacity=String(Math.max(.35,1+m/450))}},{passive:true});
  R.addEventListener("touchend",e=>{if(!rdEl)return;const el=rdEl;rdEl=null;if(mode!==1)return;
-  const dx=e.changedTouches[0].clientX-x0,fast=Date.now()-t0<350&&dx<-50;
-  if(dx<-100||fast){el.style.transition="transform .18s ease-out,opacity .18s";el.style.transform="translateX(-110%)";el.style.opacity="0";
+  const dx=e.changedTouches[0].clientX-x0,dy=e.changedTouches[0].clientY-y0,fast=Date.now()-t0<400&&dx<-40;
+  if((dx<-70||fast)&&Math.abs(dx)>Math.abs(dy)*0.8){el.style.transition="transform .18s ease-out,opacity .18s";el.style.transform="translateX(-110%)";el.style.opacity="0";
    setTimeout(()=>{closeReader();el.style.transition=el.style.transform=el.style.opacity=""},170)}else reset(el)},{passive:true});
  R.addEventListener("touchcancel",()=>{if(rdEl&&mode===1)reset(rdEl);rdEl=null},{passive:true});
 })();
 document.addEventListener("keydown",e=>{if(e.key==="Escape")closeReader()});
 // ---- match details: loaded when you tap a game; a live game refreshes every 20s and the timer stops when the popup closes
 function openMatch(key){
+ mOpen.clear();
  const [path,id]=key.split("|"),R=document.getElementById("reader");clearInterval(matchTimer);matchTimer=null;mkey=key;
  R.innerHTML=`<div class="rd nomove"><button class="act" data-a="closereader" style="float:right">✕ Close</button><p class="meta">Loading match…</p></div>`;
- R.classList.add("show");if(document.body)document.body.style.overflow="hidden";
+ popPush();R.classList.add("show");if(document.body)document.body.style.overflow="hidden";
  const g=scores.find(x=>x.path===path&&x.id===id);
  const load=()=>fetch("/api/match?path="+encodeURIComponent(path)+"&id="+encodeURIComponent(id)).then(r=>r.json()).then(d=>{if(mkey===key)R.innerHTML=matchHtml(d,g)}).catch(()=>{});
  load();if(g&&g.state==="in")matchTimer=setInterval(()=>{if(mkey===key)load();else{clearInterval(matchTimer);matchTimer=null}},20000)}
+const mOpen=new Set();
+const tlogo=(u,c)=>u&&/^https:\/\//.test(u)?`<img class="${c||"tl"}" src="${esc(u)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">`:"";
+// cleaner match popup: teams + score, scorers and assists, then short key events (tap one for its commentary), stats bars
 function matchHtml(d,g){const close=`<button class="act" data-a="closereader" style="float:right">✕ Close</button>`;
  if(!d||d.error)return `<div class="rd nomove">${close}<p class="meta">Details for this match are not available right now.</p></div>`;
- const ev=(d.events||[]).map(e=>`<div class="row notranslate"><span class="meta">${esc(e.t)}</span> ${e.i} ${esc(e.x)}</div>`).join("")||"<p class='meta'>No key events yet.</p>";
- const sts=d.stats&&d.stats.length?`<h3 class="lg">Stats</h3><table class="tbl notranslate"><tr><th>${esc(d.home)}</th><th></th><th>${esc(d.away)}</th></tr>${d.stats.map(r=>`<tr><td>${esc(r[1])}</td><td class="meta">${esc(r[0])}</td><td>${esc(r[2])}</td></tr>`).join("")}</table>`:"";
- const com=(d.commentary||[]).length?`<details class="also"><summary>Commentary (${d.commentary.length})</summary>${d.commentary.map(c=>`<div class="row"><span class="meta">${esc(c.t)}</span> ${esc(c.x)}</div>`).join("")}</details>`:"";
+ const hlg=d.hl||(g&&g.h_logo)||"",alg=d.al||(g&&g.a_logo)||"";
+ const head=`<div class="mh notranslate"><div class="mt">${tlogo(hlg,"tlb")}<div class="mn">${esc(d.home)}</div></div><div><div class="ms">${esc(d.status)}</div><div class="msc">${esc(d.hs)} – ${esc(d.as)}</div></div><div class="mt">${tlogo(alg,"tlb")}<div class="mn">${esc(d.away)}</div></div></div>`;
+ const ev=d.events||[],goals=d.soccer?ev.filter(e=>e.k==="goal"):[];
+ const gl=s=>goals.filter(e=>e.s===s).map(e=>`<div>${esc(e.w)} <span class="mm">${esc(e.t)}</span>${e.x?`<div class="mm">${esc(e.x)}</div>`:""}</div>`).join("");
+ const scorers=goals.length?`<div class="sc2 notranslate"><div class="r">${gl("h")}</div><div>⚽</div><div>${gl("a")}</div></div>`:"";
+ const evHtml=ev.length?ev.map((e,i)=>[e,i]).reverse().map(([e,i])=>{const id=String(i);
+  return `<div class="kwrap notranslate"><div class="kev ${e.s==="a"?"away":""}" data-a="kev" data-l="${id}"><span class="mm">${esc(e.t)}</span><span class="ki">${e.i}</span><div class="kn"><div>${esc(e.w)}</div>${e.x?`<div class="mm">${esc(e.x)}</div>`:""}</div></div><div class="ktx" data-id="${id}" style="display:${mOpen.has(id)?"block":"none"}">${esc(e.tx||"No commentary for this event.")}</div></div>`}).join(""):"<p class='meta'>No key events yet.</p>";
+ const bar=r=>{const a=parseFloat(r[1])||0,b=parseFloat(r[2])||0,t=a+b||1;return `<div class="sb"><div class="sbt"><span>${esc(r[1])}</span><span class="mm">${esc(r[0])}</span><span>${esc(r[2])}</span></div><div class="sbb"><i style="width:${(a/t*100).toFixed(1)}%"></i></div></div>`};
+ const sts=d.stats&&d.stats.length?`<h3 class="lg">Stats</h3><div class="notranslate">${d.stats.map(bar).join("")}</div>`:"";
+ const com=(d.commentary||[]).length?`<details class="also"><summary>Live commentary (${d.commentary.length})</summary>${d.commentary.map(c=>`<div class="row"><span class="meta">${esc(c.t)}</span> ${esc(c.x)}</div>`).join("")}</details>`:"";
  const lu=(d.lineups||[]).length?`<details class="also"><summary>Line-ups</summary>${d.lineups.map(l=>`<h3 class="lg">${esc(l.team)}${l.formation?" · "+esc(l.formation):""}</h3><p class="meta notranslate">${l.starters.map(esc).join(" · ")}</p>`).join("")}</details>`:"";
  const bc=(d.broadcasts||[]).length?`<p class="meta">Watch on (depends on your country): ${d.broadcasts.map(b=>b.u?`<a class="orig" href="${esc(b.u)}" target="_blank" rel="noopener">${esc(b.n)} ↗</a>`:esc(b.n)).join(" · ")}</p>`:"";
- const hl=(d.highlights||[]).map(h=>`<a class="vwrap" href="${esc(h.u)}" target="_blank" rel="noopener">${h.img?`<img loading="lazy" referrerpolicy="no-referrer" src="${esc(h.img)}" alt="">`:`<div class="vph"></div>`}<span class="play">▶</span></a><p class="meta">${esc(h.t)} (opens at ${esc(h.src||"the publisher")})</p>`).join("");
- return `<div class="rd nomove">${close}<div class="kick">${esc(d.league)}</div><h2 class="rdh notranslate">${esc(d.home)} ${esc(d.hs)} – ${esc(d.as)} ${esc(d.away)}</h2><p class="meta">${esc(d.status)}${d.venue?" · "+esc(d.venue):""}${g&&g.state==="in"?" · updates every 20 seconds":""}</p>${bc}${hl}<h3 class="lg">Key events</h3>${ev}${sts}${com}${lu}</div>`}
+ const hls=(d.highlights||[]).map(h=>`<a class="vwrap" href="${esc(h.u)}" target="_blank" rel="noopener">${h.img?`<img loading="lazy" referrerpolicy="no-referrer" src="${esc(h.img)}" alt="">`:`<div class="vph"></div>`}<span class="play">▶</span></a><p class="meta">${esc(h.t)} (opens at ${esc(h.src||"the publisher")})</p>`).join("");
+ return `<div class="rd nomove">${close}<div class="kick">${esc(d.league)}${d.venue?" · "+esc(d.venue):""}</div>${head}${scorers}${g&&g.state==="in"?`<p class="meta" style="justify-content:center">updates every 20 seconds</p>`:""}${bc}${hls}<h3 class="lg">Key events <span class="mm" style="text-transform:none;letter-spacing:0">· tap one for the commentary</span></h3>${evHtml}${sts}${com}${lu}</div>`}
 // ---- league tables
 let stSport="Football",stPath="",stCache={},f1ten=false;
 function loadStanding(path){fetch("/api/standings?path="+encodeURIComponent(path)).then(r=>r.json()).then(d=>{stCache[path]={...d,t:Date.now()};if(view==="sports"&&sub==="standings")render()}).catch(()=>{stCache[path]={error:1,t:Date.now()};if(view==="sports"&&sub==="standings")render()})}
@@ -2196,9 +2519,22 @@ function loadF1(){if(f1&&!f1.error&&Date.now()-f1t<300000)return;
  fetch("/api/f1").then(r=>r.json()).then(d=>{f1=d;f1t=Date.now();if(view==="sports"&&sub==="f1")render()}).catch(()=>{f1={error:"server not reachable"};if(view==="sports"&&sub==="f1")render()})}
 let places=ld("wn_places",null)||[["London, UK",51.5072,-0.1276],["Paris, France",48.8566,2.3522],["Berlin, Germany",52.52,13.405],["Rome, Italy",41.9028,12.4964],["Madrid, Spain",40.4168,-3.7038],["Vienna, Austria",48.2082,16.3738],["Zurich, Switzerland",47.3769,8.5417]],wx={},wres=[];
 const pk=p=>p[1].toFixed(2)+","+p[2].toFixed(2);
-function loadWx(){places.forEach(p=>{const c=wx[pk(p)];if(c&&Date.now()-c.t<(c.error?20000:600000))return;
- const fail=m=>{wx[pk(p)]={error:m,t:Date.now()};if(view==="weather")render();setTimeout(()=>{if(view==="weather")loadWx()},25000)};
- fetch("/api/weather?lat="+p[1]+"&lon="+p[2]).then(r=>r.json()).then(d=>{if(d.error)return fail(d.error);wx[pk(p)]={...d,t:Date.now()};if(view==="weather")render()}).catch(()=>fail("server not reachable"))})}
+const WXC={0:"Clear ☀️",1:"Mostly clear 🌤️",2:"Partly cloudy ⛅",3:"Overcast ☁️",45:"Fog 🌫️",48:"Fog 🌫️",51:"Light drizzle 🌦️",53:"Drizzle 🌦️",55:"Heavy drizzle 🌧️",56:"Freezing drizzle 🌧️",57:"Freezing drizzle 🌧️",61:"Light rain 🌧️",63:"Rain 🌧️",65:"Heavy rain 🌧️",66:"Freezing rain 🌧️",67:"Freezing rain 🌧️",71:"Light snow 🌨️",73:"Snow 🌨️",75:"Heavy snow ❄️",77:"Snow grains 🌨️",80:"Showers 🌦️",81:"Showers 🌦️",82:"Heavy showers ⛈️",85:"Snow showers 🌨️",86:"Snow showers 🌨️",95:"Thunderstorm ⛈️",96:"Thunderstorm, hail ⛈️",99:"Thunderstorm, hail ⛈️"};
+const wxFrom=d=>{const c=d.current,dl=d.daily;return {now:{temp:c.temperature_2m,feels:c.apparent_temperature,humidity:c.relative_humidity_2m,wind:c.wind_speed_10m,text:WXC[c.weather_code]||""},
+ days:dl.time.map((t,i)=>({date:t,text:WXC[dl.weather_code[i]]||"",max:dl.temperature_2m_max[i],min:dl.temperature_2m_min[i],rain:dl.precipitation_probability_max?dl.precipitation_probability_max[i]:null}))}};
+// the server is the backup: one city at a time
+function serverWx(p){const fail=m=>{wx[pk(p)]={error:m,t:Date.now()};if(view==="weather")render();setTimeout(()=>{if(view==="weather")loadWx()},25000)};
+ fetch("/api/weather?lat="+p[1]+"&lon="+p[2]).then(r=>r.json()).then(d=>{if(d.error)return fail(d.error);wx[pk(p)]={...d,t:Date.now()};if(view==="weather")render()}).catch(()=>fail("server not reachable"))}
+// the phone asks Open-Meteo directly, for all cities in a single request, so the server's shared address is never rate-limited
+async function loadWx(){const need=places.filter(p=>{const c=wx[pk(p)];return !(c&&Date.now()-c.t<(c.error?20000:600000))});if(!need.length)return;
+ try{const u="https://api.open-meteo.com/v1/forecast?latitude="+need.map(p=>p[1]).join(",")+"&longitude="+need.map(p=>p[2]).join(",")+"&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=7";
+  const r=await fetch(u);if(!r.ok)throw new Error("HTTP "+r.status);let d=await r.json();if(!Array.isArray(d))d=[d];
+  need.forEach((p,i)=>{if(d[i]&&d[i].current&&d[i].daily)wx[pk(p)]={...wxFrom(d[i]),t:Date.now()};else serverWx(p)});if(view==="weather")render()}
+ catch(e){need.forEach(serverWx)}}
+async function geoSearch(q){let d=null;
+ try{const r=await fetch("https://geocoding-api.open-meteo.com/v1/search?name="+encodeURIComponent(q)+"&count=6&language=en&format=json");if(!r.ok)throw 0;const j=await r.json();d=(j.results||[]).map(x=>({n:[x.name,x.admin1,x.country].filter(Boolean).join(", "),lat:x.latitude,lon:x.longitude}))}
+ catch(e){try{d=await fetch("/api/geocode?q="+encodeURIComponent(q)).then(r=>r.json())}catch(e2){d=[]}}
+ wres=Array.isArray(d)?d:[];if(!wres.length)toast("No place found");render()}
 function wxCard(p){const d=wx[pk(p)],ico=t=>(t||"").split(" ").pop(),rm=`<button class="act" data-a="wrm" data-l="${encodeURIComponent(pk(p))}">✕</button>`;
  if(!d)return `<div class="wxc"><h3>${esc(p[0])}${rm}</h3><p class="meta">Loading…</p></div>`;
  if(d.error)return `<div class="wxc"><h3>${esc(p[0])}${rm}</h3><p class="meta">Weather is unavailable right now (${esc(d.error)}). Trying again in a few seconds…</p></div>`;
@@ -2313,4 +2649,5 @@ if __name__ == "__main__":
     print(f"Fetching news... then open http://localhost:{PORT}" + ("  (password protected)" if PASSWORD else ""))
     threading.Thread(target=refresher, daemon=True).start()
     threading.Thread(target=score_refresher, daemon=True).start()
+    threading.Thread(target=get_countries, daemon=True).start()  # load the country list in the background so the Globe tab is ready
     ThreadingHTTPServer((HOST, PORT), H).serve_forever()

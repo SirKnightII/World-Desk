@@ -2002,6 +2002,26 @@ button:active,a.ext:active{opacity:.7}
 .mm{color:var(--mut);font-size:12px}.kwrap{border-bottom:1px solid var(--bd)}
 .kev{display:flex;align-items:center;gap:10px;padding:9px 2px;cursor:pointer}.kev .mm{min-width:46px}.kev .kn{flex:1;font-size:15px}.kev .ki{font-size:18px}
 .kev.away{flex-direction:row-reverse;text-align:right}.ktx{font-size:14px;color:var(--mut);line-height:1.5;padding:2px 8px 12px}
+#bnav,#sheet{display:none}
+@media(max-width:860px){
+ #navbar,.mast.mini{display:none}
+ .bar.hs{flex-wrap:wrap;overflow-x:visible;margin-right:0;padding-right:0}
+ main{padding-bottom:96px}#toast{bottom:84px}
+ #bnav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--card);border-top:1px solid var(--bd);padding:4px 2px 6px}
+ #bnav button{flex:1;min-width:0;border:0;background:none;color:var(--mut);font:600 11px system-ui;display:flex;flex-direction:column;align-items:center;gap:1px;padding:5px 0;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ #bnav .ic{font-size:21px;line-height:1.1}#bnav button.on{color:var(--ac)}
+ #sheet.show{display:block;position:fixed;inset:0;z-index:40}
+ .sheet-bg{position:absolute;inset:0;background:rgba(0,0,0,.45)}
+ .sheet-box{position:absolute;left:0;right:0;bottom:0;max-height:84vh;overflow:auto;background:var(--card);border-radius:18px 18px 0 0;padding:10px 16px 30px;animation:sheet .22s ease-out}
+ .sheet-grab{width:40px;height:4px;border-radius:2px;background:var(--bd);margin:0 auto 10px}
+ .sheet-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+ #sheet-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+ .tile{position:relative;border:1px solid var(--bd);background:var(--bg);color:var(--tx);border-radius:12px;padding:12px 4px;display:flex;flex-direction:column;align-items:center;gap:4px;font:600 13px system-ui;cursor:pointer}
+ .tile .ic{font-size:26px}.tile.on{border-color:var(--ac);color:var(--ac)}.tile .pn{position:absolute;top:4px;right:8px;font-style:normal;color:#d4a017;font-size:15px}
+ .sheet-sub{font:700 12px system-ui;text-transform:uppercase;letter-spacing:.09em;color:var(--mut);margin:18px 0 6px}
+ #sheet-util{display:flex;flex-direction:column}
+ #sheet-util button{text-align:left;border:0;border-top:1px solid var(--bd);background:none;color:var(--tx);padding:13px 4px;font:16px system-ui;cursor:pointer}
+}
 .sb{margin:9px 0}.sbt{display:flex;justify-content:space-between;font-size:14px;font-weight:600}.sbb{height:6px;border-radius:3px;background:var(--ac);overflow:hidden;margin-top:4px}.sbb i{display:block;height:100%;background:var(--mut)}
 </style></head><body>
 <header class="mast">
@@ -2025,6 +2045,11 @@ button:active,a.ext:active{opacity:.7}
  <h2 id="h-rest" class="sec"></h2><div id="rest"></div>
  <p class="meta" id="status"></p><div id="toast"></div><div id="reader"></div>
 </main>
+<nav id="bnav" aria-label="Sections"></nav>
+<div id="sheet"><div class="sheet-bg" onclick="closeSheet()"></div><div class="sheet-box"><div class="sheet-grab"></div>
+ <div class="sheet-head"><b>All sections</b><button class="act" id="sheet-edit" onclick="toggleEdit()">Edit bottom bar</button></div>
+ <p class="meta" id="sheet-hint" style="display:none;margin:0 0 10px">Tap a section to pin it (★) to the bottom bar. It holds 4.</p>
+ <div id="sheet-grid"></div><div class="sheet-sub">More</div><div id="sheet-util"></div></div></div>
 <script>
 const REG=["All","Europe","Asia","Americas","Africa","Middle East","Global"];
 const TONES=["All","positive","negative","neutral"];
@@ -2104,6 +2129,12 @@ document.addEventListener("click",e=>{if(e.target.id==="reader"){closeReader();r
  if(b.dataset.a==="addkw"){const i=document.getElementById("kw"),v=(i.value||"").trim().toLowerCase();if(v&&!alerts.kw.includes(v)){alerts.kw.push(v);sv("wn_alerts",alerts)}render();return}
  if(b.dataset.a==="rmkw"){const k=decodeURIComponent(b.dataset.l);alerts.kw=alerts.kw.filter(x=>x!==k);sv("wn_alerts",alerts);render();return}
  if(b.dataset.a==="perm"){try{Notification.requestPermission().then(()=>render())}catch(e){toast("Not supported here")}return}
+ if(b.dataset.a==="bnav"){navTo(b.dataset.l);return}
+ if(b.dataset.a==="more"){openSheet();return}
+ if(b.dataset.a==="tile"){closeSheet();navTo(b.dataset.l);return}
+ if(b.dataset.a==="pin"){pinToggle(b.dataset.l);return}
+ if(b.dataset.a==="sutil"){closeSheet();go(b.dataset.l);return}
+ if(b.dataset.a==="sshare"){closeSheet();shareSaved();return}
  if(b.dataset.a==="econ"){const t=b.dataset.l;if(t==="stocks"||t==="crypto")go(t);else go("latest","Economics");return}
  if(b.dataset.a==="sksearch"){const M=sk,q=(document.getElementById("skq").value||"").trim();if(q)fetch(M.api.search+(M.api.search.includes("?")?"&":"?")+"q="+encodeURIComponent(q)).then(r=>r.json()).then(d=>{M.res=d.quotes||[];M.theme=d.theme?{name:d.theme,items:d.items}:null;if(M.theme)M.theme.items.forEach(it=>skFetch(it.s,"1d"));if(!M.res.length&&!M.theme)toast("Nothing found");if(inSk())render()});return}
  if(b.dataset.a==="skpick"){sk.sym=decodeURIComponent(b.dataset.l);sk.res=[];sk.theme=null;sk.tab="overview";sv(sk.ks,sk.sym);skFetch(sk.sym,sk.range);render();window.scrollTo(0,0);return}
@@ -2190,7 +2221,7 @@ function front(f,cap,showLive){
 function resetFilters(){S.region=S.tone=S.lang="All";opts.hideNeg=false;query="";const q=document.getElementById("q");if(q)q.value="";save();sv("wn_opts",opts);render()}
 function render(){
  const act=view==="globe"?"Globe":inSk()?"Economics":view==="sports"?"Sports":view==="local"?"Local":view==="weather"?"Weather":view==="latest"?(S.cats.size===0?"Latest":S.cats.size===1?[...S.cats][0]:""):"";
- chips("nav",NAV,v=>v===act,v=>{if(v==="Sports")go("sports",null,"news");else if(v==="Local")go("local");else if(v==="Weather")go("weather");else if(v==="Globe")go("globe");else go("latest",v==="Latest"?null:v)});
+ chips("nav",NAV,v=>v===act,navTo);drawBar(act);
  const u={saved:"Saved ("+Object.keys(saved).length+")",history:"Reading history ("+hist.length+")",archive:"Archive",alerts:"🔔 Alerts ("+alerts.kw.length+")",health:"Sources"};
  chips("util",[...Object.values(u),"Share saved list"],v=>v===u[view],v=>{const k=Object.keys(u).find(x=>u[x]===v);if(k)go(k);else shareSaved()});
  sel("f-region",REG,()=>S.region,v=>S.region=v);sel("f-tone",TONES,()=>S.tone,v=>S.tone=v);sel("f-lang",["All","English","Deutsch","Italiano","Français","Español","Português"],()=>S.lang,v=>S.lang=v);
@@ -2407,6 +2438,26 @@ function worldNewsList(){const c=world.sel;if(!c)return [];
  const names=[c.name,...(ALIAS[c.name]||[])].map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
  const rx=new RegExp("(^|[^A-Za-z])(?:"+names.join("|")+")($|[^A-Za-z])");
  return news.filter(n=>rx.test(n.title)).sort((a,b)=>b.score-a.score)}
+// ---- phone navigation: a bottom bar with 4 pinned sections plus a "More" sheet with everything else
+const TI={Latest:"📰",Globe:"🌍",Economics:"📈",Sports:"⚽",Technology:"💻",Science:"🔬",Health:"❤️",Culture:"🎭",Arts:"🎨",History:"🏛️",Local:"📍",Weather:"⛅"};
+let pins=(ld("wn_pins",null)||[]).filter(v=>NAV.includes(v)).slice(0,4);if(pins.length<2)pins=["Latest","Sports","Economics","Globe"];
+let curAct="Latest",sheetEdit=false;
+function navTo(v){if(v==="Sports")go("sports",null,"news");else if(v==="Local")go("local");else if(v==="Weather")go("weather");else if(v==="Globe")go("globe");else go("latest",v==="Latest"?null:v)}
+function drawBar(act){curAct=act;const b=document.getElementById("bnav"),more=!pins.includes(act)&&!!act;
+ b.innerHTML=pins.map(v=>`<button class="${v===act?"on":""}" data-a="bnav" data-l="${v}"><span class="ic">${TI[v]}</span>${v}</button>`).join("")+
+  `<button class="${more?"on":""}" data-a="more"><span class="ic">${more?TI[act]:"☰"}</span>${more?esc(act):"More"}</button>`}
+function drawSheet(){document.getElementById("sheet-edit").textContent=sheetEdit?"Done":"Edit bottom bar";
+ document.getElementById("sheet-hint").style.display=sheetEdit?"flex":"none";
+ document.getElementById("sheet-grid").innerHTML=NAV.map(v=>`<button class="tile ${v===curAct?"on":""}" data-a="${sheetEdit?"pin":"tile"}" data-l="${v}"><span class="ic">${TI[v]}</span><span>${v}</span>${sheetEdit?`<i class="pn">${pins.includes(v)?"★":"☆"}</i>`:""}</button>`).join("");
+ const U=[["saved","★ Saved ("+Object.keys(saved).length+")"],["history","🕘 Reading history ("+hist.length+")"],["archive","🗂️ Archive"],["alerts","🔔 Alerts ("+alerts.kw.length+")"],["health","🩺 Sources"]];
+ document.getElementById("sheet-util").innerHTML=U.map(u=>`<button data-a="sutil" data-l="${u[0]}">${u[1]}</button>`).join("")+`<button data-a="sshare">↗ Share saved list</button>`}
+function openSheet(){sheetEdit=false;drawSheet();document.getElementById("sheet").classList.add("show");if(document.body)document.body.style.overflow="hidden"}
+function closeSheet(){document.getElementById("sheet").classList.remove("show");if(document.body)document.body.style.overflow=""}
+function toggleEdit(){sheetEdit=!sheetEdit;drawSheet()}
+function pinToggle(v){const i=pins.indexOf(v);
+ if(i>=0){if(pins.length<=2)return toast("Keep at least 2 pinned");pins.splice(i,1)}
+ else{if(pins.length>=4)return toast("The bottom bar holds 4 - unpin one first");pins.push(v)}
+ pins.sort((a,b)=>NAV.indexOf(a)-NAV.indexOf(b));sv("wn_pins",pins);drawSheet();drawBar(curAct)}
 let feedSig="",lastR=0;
 function ingest(d,first){
  if(known.size===0)first=true;
@@ -2461,7 +2512,7 @@ function openReader(n){clearInterval(matchTimer);matchTimer=null;mkey="";const d
    setTimeout(()=>{closeReader();el.style.transition=el.style.transform=el.style.opacity=""},170)}else reset(el)},{passive:true});
  R.addEventListener("touchcancel",()=>{if(rdEl&&mode===1)reset(rdEl);rdEl=null},{passive:true});
 })();
-document.addEventListener("keydown",e=>{if(e.key==="Escape")closeReader()});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeReader();closeSheet()}});
 // ---- match details: loaded when you tap a game; a live game refreshes every 20s and the timer stops when the popup closes
 function openMatch(key){
  mOpen.clear();

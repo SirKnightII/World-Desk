@@ -2012,7 +2012,8 @@ button:active,a.ext:active{opacity:.7}
  #bnav .ic{font-size:21px;line-height:1.1}#bnav button.on{color:var(--ac)}
  #sheet.show{display:block;position:fixed;inset:0;z-index:40}
  .sheet-bg{position:absolute;inset:0;background:rgba(0,0,0,.45)}
- .sheet-box{position:absolute;left:0;right:0;bottom:0;max-height:84vh;overflow:auto;background:var(--card);border-radius:18px 18px 0 0;padding:10px 16px 30px;animation:sheet .22s ease-out}
+ .sheet-box{position:absolute;left:0;right:0;bottom:0;display:flex;flex-direction:column;max-height:80vh;max-height:80dvh;overflow:hidden;background:var(--card);border-radius:18px 18px 0 0;padding:10px 16px 0;animation:sheet .22s ease-out}
+ #sheet-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;padding-bottom:calc(40px + env(safe-area-inset-bottom))}
  .sheet-grab{width:40px;height:4px;border-radius:2px;background:var(--bd);margin:0 auto 10px}
  .sheet-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
  #sheet-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
@@ -2049,7 +2050,7 @@ button:active,a.ext:active{opacity:.7}
 <div id="sheet"><div class="sheet-bg" onclick="closeSheet()"></div><div class="sheet-box"><div class="sheet-grab"></div>
  <div class="sheet-head"><b>All sections</b><button class="act" id="sheet-edit" onclick="toggleEdit()">Edit bottom bar</button></div>
  <p class="meta" id="sheet-hint" style="display:none;margin:0 0 10px">Tap a section to pin it (★) to the bottom bar. It holds 4.</p>
- <div id="sheet-grid"></div><div class="sheet-sub">More</div><div id="sheet-util"></div></div></div>
+ <div id="sheet-scroll"><div id="sheet-grid"></div><div class="sheet-sub">More</div><div id="sheet-util"></div></div></div></div>
 <script>
 const REG=["All","Europe","Asia","Americas","Africa","Middle East","Global"];
 const TONES=["All","positive","negative","neutral"];
@@ -2451,8 +2452,8 @@ function drawSheet(){document.getElementById("sheet-edit").textContent=sheetEdit
  document.getElementById("sheet-grid").innerHTML=NAV.map(v=>`<button class="tile ${v===curAct?"on":""}" data-a="${sheetEdit?"pin":"tile"}" data-l="${v}"><span class="ic">${TI[v]}</span><span>${v}</span>${sheetEdit?`<i class="pn">${pins.includes(v)?"★":"☆"}</i>`:""}</button>`).join("");
  const U=[["saved","★ Saved ("+Object.keys(saved).length+")"],["history","🕘 Reading history ("+hist.length+")"],["archive","🗂️ Archive"],["alerts","🔔 Alerts ("+alerts.kw.length+")"],["health","🩺 Sources"]];
  document.getElementById("sheet-util").innerHTML=U.map(u=>`<button data-a="sutil" data-l="${u[0]}">${u[1]}</button>`).join("")+`<button data-a="sshare">↗ Share saved list</button>`}
-function openSheet(){sheetEdit=false;drawSheet();document.getElementById("sheet").classList.add("show");if(document.body)document.body.style.overflow="hidden"}
-function closeSheet(){document.getElementById("sheet").classList.remove("show");if(document.body)document.body.style.overflow=""}
+function openSheet(){sheetEdit=false;drawSheet();document.getElementById("sheet").classList.add("show");document.getElementById("sheet-scroll").scrollTop=0}
+function closeSheet(){document.getElementById("sheet").classList.remove("show")}
 function toggleEdit(){sheetEdit=!sheetEdit;drawSheet()}
 function pinToggle(v){const i=pins.indexOf(v);
  if(i>=0){if(pins.length<=2)return toast("Keep at least 2 pinned");pins.splice(i,1)}

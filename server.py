@@ -1995,7 +1995,7 @@ button:active,a.ext:active{opacity:.7}
 .rd.nomove{animation:none}
 #globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
 #gcard{margin-top:12px}#gcard .tbl th{width:34%}
-.tl{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin:0 6px}.tlb{width:60px;height:60px;object-fit:contain}
+.tl{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin:0 6px}.tlb,.rd img.tlb{width:64px;height:64px;max-height:none;object-fit:contain;margin:0 0 2px;display:block}
 .mh{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;text-align:center;margin:10px 0 6px}.mt{display:flex;flex-direction:column;align-items:center;gap:4px}
 .mn{font-weight:700;font-size:15px;line-height:1.2}.msc{font:700 36px/1.1 Georgia,serif}.ms{font-size:13px;color:var(--mut)}
 .sc2{display:grid;grid-template-columns:1fr auto 1fr;gap:6px 12px;font-size:14px;margin:10px 0 4px}.sc2 .r{text-align:right}
@@ -2361,6 +2361,7 @@ function skNewsHtml(){
 const world={g:null,loading:false,countries:[],byA3:{},sel:null,place:null};
 const GEO_URLS=["https://cdn.jsdelivr.net/gh/vasturiano/globe.gl@master/example/datasets/ne_110m_admin_0_countries.geojson","https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"];
 const ALIAS={"United States":["US","U.S.","America"],"United Kingdom":["UK","U.K.","Britain"],"United Arab Emirates":["UAE"],"DR Congo":["Congo"],"Czechia":["Czech"],"Myanmar":["Burma"],"Turkey":["Türkiye"]};
+const fold=t=>String(t||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^\x20-\x7e]/g,"").trim();
 const worldMsg=t=>{const e=document.getElementById("gmsg");if(e)e.textContent=t||""};
 const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=()=>no(new Error("could not load the globe library"));document.head.appendChild(s)});
 const a3Of=f=>{const p=(f&&f.properties)||{};return [p.ISO_A3_EH,p.ADM0_A3,p.ISO_A3,p.GU_A3,p.SU_A3].find(x=>x&&x!=="-99"&&world.byA3[x])};
@@ -2396,7 +2397,7 @@ function showPlace(r){const box=document.getElementById("gcard");
  world.sel=c.cca3?c:null;world.place=city;
  const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(c.lat,c.lng)]];
  box.innerHTML=`<table class="tbl notranslate">${rows.filter(x=>x[1]||x[0]==="Capital").map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1]||"—")}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
- if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:"★ "+r.cap.name,color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:city.name,color:"#ffd000"});world.g.pointsData(m).labelsData(m);
+ if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:fold(r.cap.name),color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:fold(city.name),color:"#ffd000"});world.g.pointsData(m).labelsData(m);
   if(city)world.g.pointOfView({lat:city.lat,lng:city.lng,altitude:0.5},1600);else world.g.pointOfView({lat:c.lat,lng:c.lng,altitude:altFor(c.area)},1600)}
  render()}
 function worldSearch(){const q=(document.getElementById("gq").value||"").trim();if(q.length<2)return;

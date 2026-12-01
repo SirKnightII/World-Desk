@@ -195,7 +195,10 @@ amid could would year years first""".split())
 
 STOP |= set("""dans pour avec les des une est sont plus par sur como para pero esta este una los las del por con que dell della delle nell sono dass eine einen nicht wird auch sich sind über für
 per con una gli del dei""".split())
-LIVE = re.compile(r"\blive\b|live scores|as it happened|clockwatch|minute[- ]by[- ]minute|liveticker|live-ticker|diretta", re.I)
+# a real live blog: starts with "Live:"/"LIVE!", ends with "- live", says "live blog/updates/coverage", "as it happened", "diretta"...
+# (a TV guide "jetzt live im TV" or "Curated Live by our experts" is NOT one)
+LIVE = re.compile(r"^\W*live\b\s*[:!|\u2013\u2014-]|[\u2013\u2014:|-]\s*live\W*$|\(live\)|\blive (?:blog|updates?|coverage|reaction|text|ticker|report)\b|"
+                  r"as it happened|clockwatch|minute[- ]by[- ]minute|liveticker|live-ticker|\bdiretta\b", re.I)
 
 cache = {"t": 0, "data": []}
 lock = threading.Lock()
@@ -1993,6 +1996,13 @@ button:active,a.ext:active{opacity:.7}
 .wxd{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;text-align:center;font-size:11px;margin-top:10px;color:var(--mut)}.wxd b{display:block;font-size:18px;margin:2px 0}
 .star{border:0;background:none;color:var(--mut);cursor:pointer;font-size:16px;padding:0 4px}.star.on{color:#d4a017}.game.pin{border-color:#d4a017}
 .rd.nomove{animation:none}
+#google_translate_element{position:absolute;left:-9999px;top:0;width:1px;height:1px;overflow:hidden}
+.goog-te-banner-frame,.goog-te-banner-frame.skiptranslate,body>.skiptranslate,#goog-gt-tt,.goog-tooltip{display:none!important}
+body{top:0!important;position:static!important}.goog-text-highlight{background:none!important;box-shadow:none!important}
+#langbtn.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+#lang{display:none;position:fixed;inset:0;z-index:45}#lang.show{display:block}.lang-bg{position:absolute;inset:0;background:rgba(0,0,0,.45)}
+.lang-box{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:min(520px,100%);max-height:78vh;max-height:78dvh;overflow-y:auto;overscroll-behavior:contain;background:var(--card);color:var(--tx);border-radius:18px 18px 0 0;padding:10px 16px 34px;animation:sheet .22s ease-out}
+.lrow{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0;border-top:1px solid var(--bd);background:none;color:var(--tx);padding:14px 4px;font:17px system-ui;cursor:pointer}.lrow.on{color:var(--ac);font-weight:700}
 #globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
 #gcard{margin-top:12px}#gcard .tbl th{width:34%}
 .tl{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin:0 6px}.tlb,.rd img.tlb{width:64px;height:64px;max-height:none;object-fit:contain;margin:0 0 2px;display:block}
@@ -2022,6 +2032,17 @@ button:active,a.ext:active{opacity:.7}
  .sheet-sub{font:700 12px system-ui;text-transform:uppercase;letter-spacing:.09em;color:var(--mut);margin:18px 0 6px}
  #sheet-util{display:flex;flex-direction:column}
  #sheet-util button{text-align:left;border:0;border-top:1px solid var(--bd);background:none;color:var(--tx);padding:13px 4px;font:16px system-ui;cursor:pointer}
+ .sheet-grabzone{padding:4px 0 12px;touch-action:none}.sheet-grabzone .sheet-grab{margin:0 auto}.sheet-head{touch-action:none}
+ #sheet-slots{touch-action:none}.slots{display:flex;gap:8px;margin:0 0 12px}
+ .slot{flex:1;min-height:66px;border:2px dashed var(--bd);border-radius:12px;display:flex;align-items:center;justify-content:center;position:relative;font:600 12px system-ui;color:var(--mut);text-align:center}
+ .slot.lock{border-style:solid}.slot.more{border-style:solid;opacity:.5;flex-direction:column;gap:2px}.slot.over{border-color:var(--ac);background:rgba(179,18,27,.14)}
+ .slot .slot-in{display:flex;flex-direction:column;align-items:center;gap:2px;color:var(--tx);width:100%;padding:6px 0}.slot .ic{font-size:22px}
+ .slot .pn{position:absolute;top:2px;right:4px;font-style:normal;font-size:11px}
+ .tile,.slot-in{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}.lift{opacity:.3}
+ .ghost{position:fixed;z-index:60;pointer-events:none;transform:translate(-50%,-70%);background:var(--card);color:var(--tx);border:2px solid var(--ac);border-radius:12px;padding:10px 16px;display:flex;flex-direction:column;align-items:center;gap:2px;font:600 13px system-ui;box-shadow:0 10px 26px rgba(0,0,0,.45)}.ghost .ic{font-size:26px}
+ .mast{padding-top:6px}.logo{font-size:clamp(17px,5.4vw,24px);white-space:nowrap}
+ .mast-r .chip{padding:5px 10px;font-size:13px}#updated{font-size:11px}
+ #f-toggle{padding:4px 11px;font-size:13px;margin:2px 0 4px}.page-title{margin:6px 0 10px}
 }
 .sb{margin:9px 0}.sbt{display:flex;justify-content:space-between;font-size:14px;font-weight:600}.sbb{height:6px;border-radius:3px;background:var(--ac);overflow:hidden;margin-top:4px}.sbb i{display:block;height:100%;background:var(--mut)}
 </style></head><body>
@@ -2029,7 +2050,7 @@ button:active,a.ext:active{opacity:.7}
  <div class="mast-top">
   <div><div id="today" class="meta"></div><div id="updated" class="meta"></div></div>
   <div class="logo notranslate" role="link" tabindex="0" title="Back to Latest" onclick="go('latest')" onkeydown="if(event.key==='Enter')go('latest')">THE WORLD DESK<small>News from every corner</small></div>
-  <div class="mast-r"><button class="chip notranslate" id="themebtn" onclick="cycleTheme()"></button><div id="google_translate_element"></div></div>
+  <div class="mast-r"><button class="chip notranslate" id="themebtn" onclick="cycleTheme()"></button><button class="chip notranslate" id="langbtn" onclick="openLang()">🌐 EN</button></div>
  </div>
 </header>
 <div id="navbar"><nav id="nav"></nav></div>
@@ -2046,10 +2067,14 @@ button:active,a.ext:active{opacity:.7}
  <h2 id="h-rest" class="sec"></h2><div id="rest"></div>
  <p class="meta" id="status"></p><div id="toast"></div><div id="reader"></div>
 </main>
+<div id="google_translate_element"></div>
+<div id="lang" class="notranslate" translate="no"><div class="lang-bg" onclick="closeLang()"></div><div class="lang-box"><div class="sheet-grab" style="margin:0 auto 10px"></div>
+ <b>Translate the page</b><p class="meta" style="margin:4px 0 8px">Uses Google Translate: the text on the page is sent to Google.</p><div id="lang-list"></div></div></div>
 <nav id="bnav" aria-label="Sections"></nav>
-<div id="sheet"><div class="sheet-bg" onclick="closeSheet()"></div><div class="sheet-box"><div class="sheet-grab"></div>
+<div id="sheet"><div class="sheet-bg" onclick="closeSheet()"></div><div class="sheet-box"><div class="sheet-grabzone"><div class="sheet-grab"></div></div>
  <div class="sheet-head"><b>All sections</b><button class="act" id="sheet-edit" onclick="toggleEdit()">Edit bottom bar</button></div>
- <p class="meta" id="sheet-hint" style="display:none;margin:0 0 10px">Tap a section to pin it (★) to the bottom bar. It holds 4.</p>
+ <p class="meta" id="sheet-hint" style="display:none;margin:0 0 8px">Hold a section, then drag it into the bar. Latest stays first. Drag a slot back down to remove it.</p>
+ <div id="sheet-slots"></div>
  <div id="sheet-scroll"><div id="sheet-grid"></div><div class="sheet-sub">More</div><div id="sheet-util"></div></div></div></div>
 <script>
 const REG=["All","Europe","Asia","Americas","Africa","Middle East","Global"];
@@ -2110,7 +2135,7 @@ document.addEventListener("click",e=>{if(e.target.id==="reader"){closeReader();r
  if(b.dataset.a==="gosports"){go("sports",null,"scores");return}
  if(b.dataset.a==="wsearch"){const q=(document.getElementById("wq").value||"").trim();
   if(q.length>1)geoSearch(q);return}
- if(b.dataset.a==="wadd"){const r=wres[+b.dataset.l];if(r&&!places.some(p=>pk(p)===r.lat.toFixed(2)+","+r.lon.toFixed(2))){places.unshift([r.n,r.lat,r.lon]);sv("wn_places",places)}wres=[];loadWx();render();return}
+ if(b.dataset.a==="wadd"){const r=wres[+b.dataset.l];if(r&&!places.some(p=>pk(p)===r.lat.toFixed(2)+","+r.lon.toFixed(2))){places.unshift([r.n,r.lat,r.lon]);sv("wn_places",places)}wres=[];{const q=document.getElementById("wq");if(q)q.value=""}loadWx();render();return}
  if(b.dataset.a==="wrm"){const k=decodeURIComponent(b.dataset.l);places=places.filter(p=>pk(p)!==k);sv("wn_places",places);render();return}
  if(b.dataset.a==="fav"){const t=decodeURIComponent(b.dataset.l).toLowerCase(),f=opts.favs||[];opts.favs=f.includes(t)?f.filter(x=>x!==t):[...f,t];sv("wn_opts",opts);render();return}
  if(b.dataset.a==="kev"){const id=b.dataset.l,t=b.parentElement.querySelector('.ktx[data-id="'+id+'"]');if(t){const on=t.style.display==="none";t.style.display=on?"block":"none";on?mOpen.add(id):mOpen.delete(id)}return}
@@ -2124,12 +2149,14 @@ document.addEventListener("click",e=>{if(e.target.id==="reader"){closeReader();r
  if(b.dataset.a==="lgnone"){opts.my=[];sv("wn_opts",opts);render();return}
  if(b.dataset.a==="sub"){go("sports",null,b.dataset.l);return}
  if(b.dataset.a==="sport"){opts.sport=decodeURIComponent(b.dataset.l);sv("wn_opts",opts);render();return}
- if(b.dataset.a==="addloc"){const i=document.getElementById("loc"),v=(i.value||"").trim().toLowerCase();if(v&&!local.kw.includes(v)){local.kw.push(v);sv("wn_local",local)}render();return}
+ if(b.dataset.a==="addloc"){const i=document.getElementById("loc"),v=(i.value||"").trim().toLowerCase();if(v&&!local.kw.includes(v)){local.kw.push(v);sv("wn_local",local)}i.value="";render();return}
  if(b.dataset.a==="rmloc"){const k=decodeURIComponent(b.dataset.l);local.kw=local.kw.filter(x=>x!==k);sv("wn_local",local);render();return}
  if(b.dataset.a==="clearhist"){hist=[];sv("wn_hist",hist);render();return}
- if(b.dataset.a==="addkw"){const i=document.getElementById("kw"),v=(i.value||"").trim().toLowerCase();if(v&&!alerts.kw.includes(v)){alerts.kw.push(v);sv("wn_alerts",alerts)}render();return}
+ if(b.dataset.a==="addkw"){const i=document.getElementById("kw"),v=(i.value||"").trim().toLowerCase();if(v&&!alerts.kw.includes(v)){alerts.kw.push(v);sv("wn_alerts",alerts)}i.value="";render();return}
  if(b.dataset.a==="rmkw"){const k=decodeURIComponent(b.dataset.l);alerts.kw=alerts.kw.filter(x=>x!==k);sv("wn_alerts",alerts);render();return}
  if(b.dataset.a==="perm"){try{Notification.requestPermission().then(()=>render())}catch(e){toast("Not supported here")}return}
+ if(b.dataset.a==="lang"){applyLang(b.dataset.l);return}
+ if(b.dataset.a==="slang"){closeSheet();openLang();return}
  if(b.dataset.a==="bnav"){navTo(b.dataset.l);return}
  if(b.dataset.a==="more"){openSheet();return}
  if(b.dataset.a==="tile"){closeSheet();navTo(b.dataset.l);return}
@@ -2138,7 +2165,7 @@ document.addEventListener("click",e=>{if(e.target.id==="reader"){closeReader();r
  if(b.dataset.a==="sshare"){closeSheet();shareSaved();return}
  if(b.dataset.a==="econ"){const t=b.dataset.l;if(t==="stocks"||t==="crypto")go(t);else go("latest","Economics");return}
  if(b.dataset.a==="sksearch"){const M=sk,q=(document.getElementById("skq").value||"").trim();if(q)fetch(M.api.search+(M.api.search.includes("?")?"&":"?")+"q="+encodeURIComponent(q)).then(r=>r.json()).then(d=>{M.res=d.quotes||[];M.theme=d.theme?{name:d.theme,items:d.items}:null;if(M.theme)M.theme.items.forEach(it=>skFetch(it.s,"1d"));if(!M.res.length&&!M.theme)toast("Nothing found");if(inSk())render()});return}
- if(b.dataset.a==="skpick"){sk.sym=decodeURIComponent(b.dataset.l);sk.res=[];sk.theme=null;sk.tab="overview";sv(sk.ks,sk.sym);skFetch(sk.sym,sk.range);render();window.scrollTo(0,0);return}
+ if(b.dataset.a==="skpick"){sk.sym=decodeURIComponent(b.dataset.l);sk.res=[];sk.theme=null;sk.tab="overview";{const q=document.getElementById("skq");if(q)q.value=""}sv(sk.ks,sk.sym);skFetch(sk.sym,sk.range);render();window.scrollTo(0,0);return}
  if(b.dataset.a==="sktab"){sk.tab=b.dataset.l;if(sk.tab==="movers")loadMovers();render();return}
  if(b.dataset.a==="skmrange"){sk.mrange=b.dataset.l;loadMovers();render();return}
  if(b.dataset.a==="skrange"){sk.range=b.dataset.l;skFetch(sk.sym,sk.range);render();return}
@@ -2220,7 +2247,12 @@ function front(f,cap,showLive){
  f.filter(n=>n.live&&!lv.includes(n)).forEach(n=>restL.push(n));
  return [lvHtml+h,restL]}
 function resetFilters(){S.region=S.tone=S.lang="All";opts.hideNeg=false;query="";const q=document.getElementById("q");if(q)q.value="";save();sv("wn_opts",opts);render()}
-function render(){
+const KEEP_IDS=["skq","wq","kw","loc"];
+let drawnView="";
+function keepInputs(){const o={view:drawnView};KEEP_IDS.forEach(id=>{const e=document.getElementById(id);if(e&&typeof e.value==="string")o[id]={v:e.value,f:document.activeElement===e,s:e.selectionStart}});return o}
+function restoreInputs(o){if(o.view!==view)return;KEEP_IDS.forEach(id=>{const e=document.getElementById(id),k=o[id];if(e&&k&&k.v){e.value=k.v;if(k.f){e.focus();try{e.setSelectionRange(k.s,k.s)}catch(x){}}}})}
+function render(){const k=keepInputs();renderCore();restoreInputs(k);drawnView=view}
+function renderCore(){
  const act=view==="globe"?"Globe":inSk()?"Economics":view==="sports"?"Sports":view==="local"?"Local":view==="weather"?"Weather":view==="latest"?(S.cats.size===0?"Latest":S.cats.size===1?[...S.cats][0]:""):"";
  chips("nav",NAV,v=>v===act,navTo);drawBar(act);
  const u={saved:"Saved ("+Object.keys(saved).length+")",history:"Reading history ("+hist.length+")",archive:"Archive",alerts:"🔔 Alerts ("+alerts.kw.length+")",health:"Sources"};
@@ -2441,7 +2473,7 @@ function worldNewsList(){const c=world.sel;if(!c)return [];
  return news.filter(n=>rx.test(n.title)).sort((a,b)=>b.score-a.score)}
 // ---- phone navigation: a bottom bar with 4 pinned sections plus a "More" sheet with everything else
 const TI={Latest:"📰",Globe:"🌍",Economics:"📈",Sports:"⚽",Technology:"💻",Science:"🔬",Health:"❤️",Culture:"🎭",Arts:"🎨",History:"🏛️",Local:"📍",Weather:"⛅"};
-let pins=(ld("wn_pins",null)||[]).filter(v=>NAV.includes(v)).slice(0,4);if(pins.length<2)pins=["Latest","Sports","Economics","Globe"];
+let pins=[...new Set((ld("wn_pins",null)||[]).filter(v=>NAV.includes(v)&&v!=="Latest"))];pins=["Latest",...pins].slice(0,4);if(pins.length<2)pins=["Latest","Sports","Economics","Globe"];
 let curAct="Latest",sheetEdit=false;
 function navTo(v){if(v==="Sports")go("sports",null,"news");else if(v==="Local")go("local");else if(v==="Weather")go("weather");else if(v==="Globe")go("globe");else go("latest",v==="Latest"?null:v)}
 function drawBar(act){curAct=act;const b=document.getElementById("bnav"),more=!pins.includes(act)&&!!act;
@@ -2449,16 +2481,71 @@ function drawBar(act){curAct=act;const b=document.getElementById("bnav"),more=!p
   `<button class="${more?"on":""}" data-a="more"><span class="ic">${more?TI[act]:"☰"}</span>${more?esc(act):"More"}</button>`}
 function drawSheet(){document.getElementById("sheet-edit").textContent=sheetEdit?"Done":"Edit bottom bar";
  document.getElementById("sheet-hint").style.display=sheetEdit?"flex":"none";
+ document.getElementById("sheet-slots").innerHTML=sheetEdit?`<div class="slots">${[0,1,2,3].map(i=>{const v=pins[i];return `<div class="slot ${i===0?"lock":""}" data-slot="${i}">${v?`<div class="slot-in" data-v="${v}"><span class="ic">${TI[v]}</span><span>${v}</span></div>`:`<span>drop here</span>`}${i===0?`<i class="pn">🔒</i>`:""}</div>`}).join("")}<div class="slot more"><span class="ic">☰</span><span>More</span></div></div>`:"";
  document.getElementById("sheet-grid").innerHTML=NAV.map(v=>`<button class="tile ${v===curAct?"on":""}" data-a="${sheetEdit?"pin":"tile"}" data-l="${v}"><span class="ic">${TI[v]}</span><span>${v}</span>${sheetEdit?`<i class="pn">${pins.includes(v)?"★":"☆"}</i>`:""}</button>`).join("");
  const U=[["saved","★ Saved ("+Object.keys(saved).length+")"],["history","🕘 Reading history ("+hist.length+")"],["archive","🗂️ Archive"],["alerts","🔔 Alerts ("+alerts.kw.length+")"],["health","🩺 Sources"]];
- document.getElementById("sheet-util").innerHTML=U.map(u=>`<button data-a="sutil" data-l="${u[0]}">${u[1]}</button>`).join("")+`<button data-a="sshare">↗ Share saved list</button>`}
+ document.getElementById("sheet-util").innerHTML=U.map(u=>`<button data-a="sutil" data-l="${u[0]}">${u[1]}</button>`).join("")+`<button data-a="slang">🌐 Language (${langShort(curLang)})</button><button data-a="sshare">↗ Share saved list</button>`}
 function openSheet(){sheetEdit=false;drawSheet();document.getElementById("sheet").classList.add("show");document.getElementById("sheet-scroll").scrollTop=0}
 function closeSheet(){document.getElementById("sheet").classList.remove("show")}
 function toggleEdit(){sheetEdit=!sheetEdit;drawSheet()}
-function pinToggle(v){const i=pins.indexOf(v);
- if(i>=0){if(pins.length<=2)return toast("Keep at least 2 pinned");pins.splice(i,1)}
- else{if(pins.length>=4)return toast("The bottom bar holds 4 - unpin one first");pins.push(v)}
- pins.sort((a,b)=>NAV.indexOf(a)-NAV.indexOf(b));sv("wn_pins",pins);drawSheet();drawBar(curAct)}
+// ---- "Edit bottom bar": hold a section for a moment, then drag it into a slot. Latest is always first.
+function pinToggle(v){if(v==="Latest")return toast("Latest always stays first");const i=pins.indexOf(v);
+ if(i>=0){if(pins.length<=2)return toast("Keep at least one besides Latest");pins.splice(i,1)}
+ else{if(pins.length>=4)return toast("The bar is full - hold a section and drag it onto a slot");pins.push(v)}
+ sv("wn_pins",pins);drawSheet();drawBar(curAct)}
+let dnd=null,swp=null;
+const slotAt=(x,y)=>{const e=document.elementFromPoint(x,y);return e&&e.closest?e.closest("[data-slot]"):null};
+const clearOver=()=>document.querySelectorAll(".slot.over").forEach(s=>s.classList.remove("over"));
+function moveGhost(x,y){if(dnd&&dnd.ghost){dnd.ghost.style.left=x+"px";dnd.ghost.style.top=y+"px"}}
+function dndStart(e){if(!sheetEdit)return;const t=e.target.closest&&e.target.closest(".tile,.slot-in");if(!t)return;
+ const p=e.touches[0],v=t.dataset.l||t.dataset.v;dnd={v,from:t.classList.contains("slot-in")?"slot":"grid",x0:p.clientX,y0:p.clientY,active:false,ghost:null,src:t};
+ dnd.timer=setTimeout(()=>{if(!dnd)return;dnd.active=true;try{navigator.vibrate&&navigator.vibrate(15)}catch(x){}
+  const g=document.createElement("div");g.className="ghost";g.innerHTML=`<span class="ic">${TI[v]}</span><span>${v}</span>`;document.body.appendChild(g);dnd.ghost=g;moveGhost(dnd.x0,dnd.y0);dnd.src.classList.add("lift")},350)}
+function dndMove(e,p){if(!dnd)return false;
+ if(!dnd.active){if(Math.abs(p.clientX-dnd.x0)>8||Math.abs(p.clientY-dnd.y0)>8){clearTimeout(dnd.timer);dnd=null}return false}
+ e.preventDefault();moveGhost(p.clientX,p.clientY);clearOver();const s=slotAt(p.clientX,p.clientY);if(s&&s.dataset.slot!=="0")s.classList.add("over");return true}
+function dndEnd(e,p){if(!dnd)return false;clearTimeout(dnd.timer);const d=dnd;dnd=null;if(!d.active)return false;
+ e.preventDefault();if(d.ghost)d.ghost.remove();d.src.classList.remove("lift");clearOver();
+ const s=slotAt(p.clientX,p.clientY),over=document.elementFromPoint(p.clientX,p.clientY);let changed=false;
+ if(s){const k=+s.dataset.slot;
+  if(d.v==="Latest"||k===0)toast("Latest always stays first");
+  else{const i=pins.indexOf(d.v);if(i>=0)pins.splice(i,1);pins.splice(Math.min(k,pins.length),0,d.v);if(pins.length>4)pins.pop();changed=true}}
+ else if(d.from==="slot"&&d.v!=="Latest"&&over&&over.closest&&over.closest("#sheet-scroll")){ // dropped back onto the sections: take it off the bar
+  if(pins.length>2){pins.splice(pins.indexOf(d.v),1);changed=true}else toast("Keep at least one besides Latest")}
+ if(changed){sv("wn_pins",pins);drawSheet();drawBar(curAct)}return true}
+// pull the sheet down (by the little handle, the title row, or the list when it is at the top) to close it
+function swpStart(e){swp=null;if(e.touches.length!==1||!e.target.closest||!e.target.closest(".sheet-box"))return;
+ const p=e.touches[0],sc=document.getElementById("sheet-scroll");
+ swp={x0:p.clientX,y0:p.clientY,t0:Date.now(),mode:0,top:!!e.target.closest(".sheet-grabzone,.sheet-head,#sheet-slots"),atTop:sc.scrollTop<=0,box:document.querySelector(".sheet-box")}}
+function swpMove(e,p){if(!swp)return;const dx=p.clientX-swp.x0,dy=p.clientY-swp.y0;
+ if(swp.mode===0){if(dy>10&&dy>Math.abs(dx)*1.2&&(swp.top||swp.atTop))swp.mode=1;else if(Math.abs(dx)>10||dy<-10)swp.mode=2}
+ if(swp.mode===1){e.preventDefault();swp.box.style.transition="none";swp.box.style.transform="translateY("+Math.max(0,dy)+"px)"}}
+function swpEnd(p){if(!swp)return;const s=swp;swp=null;if(s.mode!==1)return;const dy=p.clientY-s.y0,fast=Date.now()-s.t0<300&&dy>40;
+ s.box.style.transition="transform .2s ease-out";
+ if(dy>90||fast){s.box.style.transform="translateY(100%)";setTimeout(()=>{closeSheet();s.box.style.transition=s.box.style.transform=""},200)}else s.box.style.transform=""}
+(function(){const S=document.getElementById("sheet");
+ S.addEventListener("touchstart",e=>{dndStart(e);swpStart(e)},{passive:true});
+ S.addEventListener("touchmove",e=>{const p=e.touches[0];if(!p)return;if(dndMove(e,p))return;swpMove(e,p)},{passive:false});
+ S.addEventListener("touchend",e=>{const p=e.changedTouches[0];if(!p)return;if(dndEnd(e,p)){swp=null;return}swpEnd(p)},{passive:false});
+ S.addEventListener("touchcancel",()=>{if(dnd){clearTimeout(dnd.timer);if(dnd.ghost)dnd.ghost.remove();dnd.src.classList.remove("lift");dnd=null;clearOver()}if(swp&&swp.mode===1)swp.box.style.transform="";swp=null},{passive:true});
+})();
+// ---- language picker: our own clean button; Google Translate still does the work, but its own box is hidden
+const LANGS=[["en","English (original)"],["de","Deutsch"],["it","Italiano"],["fr","Français"],["es","Español"],["pt","Português"],["nl","Nederlands"],["pl","Polski"],["tr","Türkçe"],["ru","Русский"],["uk","Українська"],["ar","العربية"],["zh-CN","中文"],["ja","日本語"],["ko","한국어"],["hi","हिन्दी"]];
+const cookieLang=()=>{const m=document.cookie.match(/googtrans=\/[^\/;]*\/([^;]+)/);const c=m?decodeURIComponent(m[1]):"en";return LANGS.some(l=>l[0]===c)?c:"en"};
+let curLang=cookieLang();
+const langShort=c=>c==="en"?"EN":c.split("-")[0].toUpperCase();
+function updateLangBtn(){const b=document.getElementById("langbtn");if(b){b.textContent="🌐 "+langShort(curLang);b.classList.toggle("on",curLang!=="en")}}
+function openLang(){document.getElementById("lang-list").innerHTML=LANGS.map(l=>`<button class="lrow ${l[0]===curLang?"on":""}" data-a="lang" data-l="${l[0]}"><span>${l[1]}</span><span>${l[0]===curLang?"✓":""}</span></button>`).join("");document.getElementById("lang").classList.add("show")}
+function closeLang(){document.getElementById("lang").classList.remove("show")}
+function applyLang(code){closeLang();
+ const translated=/translated-(ltr|rtl)/.test(document.documentElement.className);
+ if(code==="en"){curLang="en";updateLangBtn();
+  if(translated||cookieLang()!=="en"){const gone="=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";document.cookie="googtrans"+gone;try{document.cookie="googtrans"+gone+";domain="+location.hostname}catch(e){}location.reload()}return}
+ const sel=document.querySelector("select.goog-te-combo");
+ if(sel){sel.value=code;sel.dispatchEvent(new Event("change"));curLang=code;updateLangBtn();return}
+ if(!(window.google&&window.google.translate))return toast("Translation is not available right now");
+ document.cookie="googtrans=/en/"+code+";path=/";curLang=code;updateLangBtn();location.reload()}
+updateLangBtn();
 let feedSig="",lastR=0;
 function ingest(d,first){
  if(known.size===0)first=true;
@@ -2513,7 +2600,7 @@ function openReader(n){clearInterval(matchTimer);matchTimer=null;mkey="";const d
    setTimeout(()=>{closeReader();el.style.transition=el.style.transform=el.style.opacity=""},170)}else reset(el)},{passive:true});
  R.addEventListener("touchcancel",()=>{if(rdEl&&mode===1)reset(rdEl);rdEl=null},{passive:true});
 })();
-document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeReader();closeSheet()}});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){closeReader();closeSheet();closeLang()}});
 // ---- match details: loaded when you tap a game; a live game refreshes every 20s and the timer stops when the popup closes
 function openMatch(key){
  mOpen.clear();
@@ -2598,7 +2685,7 @@ function loadLeagues(){fetch("/api/leagues").then(r=>r.json()).then(d=>{leagues=
 function loadHealth(){fetch("/api/health").then(r=>r.json()).then(d=>{health=d;if(view==="health")render()}).catch(()=>{})}
 document.getElementById("today").textContent=new Date().toLocaleDateString([],{weekday:"long",day:"numeric",month:"long",year:"numeric"});
 fromHash();render();load(true);loadScores();loadLeagues();if("serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});setInterval(()=>load(false),60000);setInterval(loadScores,30000);setInterval(()=>{if(view==="sports"&&sub==="f1")loadF1Live()},10000);
-function gt(){new google.translate.TranslateElement({pageLanguage:"en",autoDisplay:false},"google_translate_element")}
+function gt(){new google.translate.TranslateElement({pageLanguage:"en",autoDisplay:false,includedLanguages:"en,de,it,fr,es,pt,nl,pl,tr,ru,uk,ar,zh-CN,ja,ko,hi"},"google_translate_element")}
 </script>
 <script src="https://translate.google.com/translate_a/element.js?cb=gt"></script>
 </body></html>"""

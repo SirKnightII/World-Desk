@@ -1693,9 +1693,9 @@ STATIC_ALIASES = {"US": "usa,america,united states of america,vereinigte staaten
                   "SK": "slowakei,slovacchia", "RO": "rumanien,romania", "BG": "bulgarien,bulgaria", "LT": "litauen,lituania", "LV": "lettland,lettonia", "EE": "estland,estonia"}
 
 
-def _country(name, a2, a3, cap, cont, lat, lng, area, names, cap_ll=None):
+def _country(name, a2, a3, cap, cont, lat, lng, area, names, cap_ll=None, pop=0):
     n = {norm_name(x) for x in names if x} | {a2.lower(), a3.lower()}
-    return {"name": name, "cca2": a2, "cca3": a3, "capital": cap, "continent": cont, "lat": lat, "lng": lng, "area": area, "cap_ll": cap_ll, "_n": n - {""}}
+    return {"name": name, "cca2": a2, "cca3": a3, "capital": cap, "continent": cont, "lat": lat, "lng": lng, "area": area, "cap_ll": cap_ll, "pop": pop, "_n": n - {""}}
 
 
 def static_countries():
@@ -1712,7 +1712,7 @@ def norm_name(s):
 
 
 def slim_country(c):
-    return {k: c[k] for k in ("name", "cca2", "cca3", "capital", "continent", "lat", "lng", "area")}
+    return {k: c[k] for k in ("name", "cca2", "cca3", "capital", "continent", "lat", "lng", "area", "pop")}
 
 
 def get_countries():
@@ -1733,6 +1733,12 @@ def get_countries():
                 out.append(_country(x["name"].get("common", ""), x.get("cca2", ""), x.get("cca3", ""), (x.get("capital") or [""])[0],
                                     (x.get("continents") or [""])[0], ll[0], ll[1], x.get("area") or 0, names, capll))
             if len(out) > 150:
+                try:  # population comes from a second, tiny request (the first one is already at the service's 10-field limit)
+                    pops = {x.get("cca3"): x.get("population") or 0 for x in om_get("https://restcountries.com/v3.1/all?fields=cca3,population", 20)}
+                    for x in out:
+                        x["pop"] = pops.get(x["cca3"], 0)
+                except Exception as e:
+                    print("populations failed:", e)
                 c["data"], c["t"], c["live"] = out, time.time(), True
                 return out
         except Exception as e:
@@ -1816,6 +1822,490 @@ def place_api(path):
     return {"kind": "city", "city": {"name": name, "lat": lat, "lng": lng, "type": atype}, "country": country, "cap": capital_point(host) if host else None}
 
 
+# ---------- Globe tab: Route Explorer (no live prices, no scraping: a built-in table of big airports plus simple travel-time maths) ----------
+# code|city|country|cca2|lat|lng|tier (1 = intercontinental gateway, 2 = regional, 3 = small)|hub (1 = good place to change planes)
+AIRPORTS_RAW = """FCO|Rome|Italy|IT|41.80|12.25|1|1
+MXP|Milan|Italy|IT|45.63|8.72|1|0
+VCE|Venice|Italy|IT|45.51|12.35|2|0
+BLQ|Bologna|Italy|IT|44.53|11.29|2|0
+VRN|Verona|Italy|IT|45.40|10.89|3|0
+TRN|Turin|Italy|IT|45.20|7.65|3|0
+NAP|Naples|Italy|IT|40.88|14.29|2|0
+FLR|Florence|Italy|IT|43.81|11.20|3|0
+TRS|Trieste|Italy|IT|45.83|13.47|3|0
+MUC|Munich|Germany|DE|48.35|11.79|1|1
+FRA|Frankfurt|Germany|DE|50.04|8.56|1|1
+BER|Berlin|Germany|DE|52.37|13.50|1|0
+STR|Stuttgart|Germany|DE|48.69|9.22|2|0
+NUE|Nuremberg|Germany|DE|49.50|11.07|3|0
+HAM|Hamburg|Germany|DE|53.63|9.99|2|0
+DUS|Dusseldorf|Germany|DE|51.29|6.77|2|0
+VIE|Vienna|Austria|AT|48.11|16.57|1|1
+INN|Innsbruck|Austria|AT|47.26|11.34|3|0
+SZG|Salzburg|Austria|AT|47.79|13.00|3|0
+GRZ|Graz|Austria|AT|46.99|15.44|3|0
+ZRH|Zurich|Switzerland|CH|47.46|8.55|1|1
+GVA|Geneva|Switzerland|CH|46.24|6.11|2|0
+CDG|Paris|France|FR|49.01|2.55|1|1
+NCE|Nice|France|FR|43.66|7.21|2|0
+LYS|Lyon|France|FR|45.73|5.08|2|0
+AMS|Amsterdam|Netherlands|NL|52.31|4.76|1|1
+BRU|Brussels|Belgium|BE|50.90|4.48|1|0
+LHR|London|United Kingdom|GB|51.47|-0.45|1|1
+MAN|Manchester|United Kingdom|GB|53.35|-2.27|2|0
+DUB|Dublin|Ireland|IE|53.42|-6.27|1|0
+MAD|Madrid|Spain|ES|40.47|-3.57|1|1
+BCN|Barcelona|Spain|ES|41.30|2.08|1|0
+LIS|Lisbon|Portugal|PT|38.77|-9.13|1|0
+ATH|Athens|Greece|GR|37.94|23.94|1|0
+IST|Istanbul|Turkey|TR|41.26|28.74|1|1
+CPH|Copenhagen|Denmark|DK|55.62|12.65|1|0
+ARN|Stockholm|Sweden|SE|59.65|17.92|1|0
+OSL|Oslo|Norway|NO|60.19|11.10|1|0
+HEL|Helsinki|Finland|FI|60.32|24.96|1|0
+PRG|Prague|Czechia|CZ|50.10|14.26|1|0
+WAW|Warsaw|Poland|PL|52.17|20.97|1|0
+BUD|Budapest|Hungary|HU|47.44|19.26|1|0
+ZAG|Zagreb|Croatia|HR|45.74|16.07|2|0
+LJU|Ljubljana|Slovenia|SI|46.22|14.46|3|0
+BEG|Belgrade|Serbia|RS|44.82|20.31|2|0
+OTP|Bucharest|Romania|RO|44.57|26.08|2|0
+SOF|Sofia|Bulgaria|BG|42.70|23.41|2|0
+DXB|Dubai|United Arab Emirates|AE|25.25|55.36|1|1
+AUH|Abu Dhabi|United Arab Emirates|AE|24.43|54.65|1|1
+DOH|Doha|Qatar|QA|25.27|51.61|1|1
+RUH|Riyadh|Saudi Arabia|SA|24.96|46.70|1|0
+JED|Jeddah|Saudi Arabia|SA|21.68|39.16|1|0
+CAI|Cairo|Egypt|EG|30.12|31.41|1|0
+CMN|Casablanca|Morocco|MA|33.37|-7.59|1|0
+ADD|Addis Ababa|Ethiopia|ET|8.98|38.80|1|1
+NBO|Nairobi|Kenya|KE|-1.32|36.93|1|0
+LOS|Lagos|Nigeria|NG|6.58|3.32|1|0
+JNB|Johannesburg|South Africa|ZA|-26.14|28.25|1|0
+CPT|Cape Town|South Africa|ZA|-33.97|18.60|1|0
+DEL|Delhi|India|IN|28.56|77.10|1|0
+BOM|Mumbai|India|IN|19.09|72.87|1|0
+BLR|Bengaluru|India|IN|13.20|77.71|1|0
+MAA|Chennai|India|IN|12.99|80.17|1|0
+CCU|Kolkata|India|IN|22.65|88.45|2|0
+BKK|Bangkok|Thailand|TH|13.69|100.75|1|0
+SIN|Singapore|Singapore|SG|1.36|103.99|1|1
+KUL|Kuala Lumpur|Malaysia|MY|2.75|101.71|1|0
+CGK|Jakarta|Indonesia|ID|-6.13|106.66|1|0
+MNL|Manila|Philippines|PH|14.51|121.02|1|0
+SGN|Ho Chi Minh City|Vietnam|VN|10.82|106.65|1|0
+HKG|Hong Kong|Hong Kong|HK|22.31|113.91|1|1
+PEK|Beijing|China|CN|40.08|116.58|1|0
+PVG|Shanghai|China|CN|31.14|121.81|1|0
+CAN|Guangzhou|China|CN|23.39|113.30|1|0
+TPE|Taipei|Taiwan|TW|25.08|121.23|1|0
+ICN|Seoul|South Korea|KR|37.46|126.44|1|1
+NRT|Tokyo|Japan|JP|35.77|140.39|1|0
+HND|Tokyo|Japan|JP|35.55|139.78|1|0
+KIX|Osaka|Japan|JP|34.43|135.24|1|0
+SYD|Sydney|Australia|AU|-33.94|151.18|1|0
+MEL|Melbourne|Australia|AU|-37.67|144.84|1|0
+AKL|Auckland|New Zealand|NZ|-37.01|174.79|1|0
+JFK|New York|United States|US|40.64|-73.78|1|0
+BOS|Boston|United States|US|42.36|-71.01|1|0
+IAD|Washington|United States|US|38.95|-77.46|1|0
+ATL|Atlanta|United States|US|33.64|-84.43|1|0
+MIA|Miami|United States|US|25.79|-80.29|1|0
+ORD|Chicago|United States|US|41.98|-87.90|1|0
+DFW|Dallas|United States|US|32.90|-97.04|1|0
+LAX|Los Angeles|United States|US|33.94|-118.41|1|0
+SFO|San Francisco|United States|US|37.62|-122.38|1|0
+SEA|Seattle|United States|US|47.45|-122.31|1|0
+YYZ|Toronto|Canada|CA|43.68|-79.63|1|0
+YVR|Vancouver|Canada|CA|49.19|-123.18|1|0
+MEX|Mexico City|Mexico|MX|19.44|-99.07|1|0
+BOG|Bogota|Colombia|CO|4.70|-74.14|1|0
+LIM|Lima|Peru|PE|-12.02|-77.11|1|0
+GRU|Sao Paulo|Brazil|BR|-23.43|-46.47|1|0
+EZE|Buenos Aires|Argentina|AR|-34.82|-58.54|1|0
+SCL|Santiago|Chile|CL|-33.39|-70.79|1|0"""
+AIRPORTS = []
+for _row in AIRPORTS_RAW.split("\n"):
+    _c, _city, _co, _a2, _la, _lo, _t, _h = _row.split("|")
+    AIRPORTS.append({"code": _c, "city": _city, "country": _co, "cca2": _a2, "lat": float(_la), "lng": float(_lo), "tier": int(_t), "hub": _h == "1"})
+AIRPORT_BY = {a["code"]: a for a in AIRPORTS}
+
+# airline / rail / bus sites per hub or country (home pages only: no deep links that could break)
+AIRLINE_SITE = {"MUC": ("Lufthansa", "https://www.lufthansa.com"), "FRA": ("Lufthansa", "https://www.lufthansa.com"), "VIE": ("Austrian", "https://www.austrian.com"),
+                "FCO": ("ITA Airways", "https://www.ita-airways.com"), "MXP": ("ITA Airways", "https://www.ita-airways.com"), "IST": ("Turkish Airlines", "https://www.turkishairlines.com"),
+                "DXB": ("Emirates", "https://www.emirates.com"), "DOH": ("Qatar Airways", "https://www.qatarairways.com"), "AUH": ("Etihad", "https://www.etihad.com"),
+                "AMS": ("KLM", "https://www.klm.com"), "CDG": ("Air France", "https://www.airfrance.com"), "LHR": ("British Airways", "https://www.britishairways.com"),
+                "ZRH": ("SWISS", "https://www.swiss.com"), "MAD": ("Iberia", "https://www.iberia.com"), "SIN": ("Singapore Airlines", "https://www.singaporeair.com"),
+                "HKG": ("Cathay Pacific", "https://www.cathaypacific.com"), "ICN": ("Korean Air", "https://www.koreanair.com"), "ADD": ("Ethiopian", "https://www.ethiopianairlines.com")}
+RAIL_SITE = {"AT": ("OBB", "https://www.oebb.at"), "DE": ("Deutsche Bahn", "https://www.bahn.com"), "IT": ("Trenitalia", "https://www.trenitalia.com"), "CH": ("SBB", "https://www.sbb.ch"),
+             "FR": ("SNCF Connect", "https://www.sncf-connect.com"), "ES": ("Renfe", "https://www.renfe.com"), "CZ": ("Ceske drahy", "https://www.cd.cz"), "NL": ("NS", "https://www.ns.nl"),
+             "BE": ("SNCB", "https://www.belgiantrain.be"), "GB": ("National Rail", "https://www.nationalrail.co.uk"), "PL": ("PKP Intercity", "https://www.intercity.pl"),
+             "HU": ("MAV", "https://www.mavcsoport.hu"), "SI": ("Slovenske zeleznice", "https://potniski.sz.si"), "HR": ("HZPP", "https://www.hzpp.hr")}
+RAIL_WORLD = {"JP", "CN", "KR", "TW"}  # countries where fast trains are the normal way to cover long distances
+EUROPE_RAIL_ZONE = {"Europe"}
+
+# zones many airlines avoid right now: (name, lat min, lat max, lng min, lng max). Edit this list when the world changes.
+CONFLICT_ZONES = [("Ukraine / Russia airspace", 44.0, 62.0, 22.0, 60.0), ("Iran / Iraq / Syria airspace", 24.0, 38.0, 35.0, 63.5)]
+# corridors around them: (label, lat, lng, country, cca2). Indicative only: airlines pick their own exact paths.
+SOUTH_SILK = [("Tbilisi corridor", 41.7, 44.8, "Georgia", "GE"), ("Baku corridor", 40.4, 49.9, "Azerbaijan", "AZ"), ("Tashkent corridor", 41.3, 69.3, "Uzbekistan", "UZ"),
+              ("Almaty corridor", 43.3, 76.9, "Kazakhstan", "KZ")]
+GULF_SOUTH = [("Cairo corridor", 30.0, 31.0, "Egypt", "EG"), ("Red Sea corridor", 26.0, 37.0, "Saudi Arabia", "SA")]
+
+
+def hav(a, b, c, d):
+    """Great-circle distance in km between (lat a, lng b) and (lat c, lng d)."""
+    from math import radians, sin, cos, asin, sqrt
+    p1, p2 = radians(a), radians(c)
+    h = sin((p2 - p1) / 2) ** 2 + cos(p1) * cos(p2) * sin(radians(d - b) / 2) ** 2
+    return 12742 * asin(min(1.0, sqrt(h)))
+
+
+def gc_points(a, b, n):
+    """n+1 points along the great circle between two {lat,lng} points."""
+    from math import radians, degrees, sin, cos, atan2, sqrt, asin
+    la1, lo1, la2, lo2 = radians(a["lat"]), radians(a["lng"]), radians(b["lat"]), radians(b["lng"])
+    d = 2 * asin(min(1.0, sqrt(sin((la2 - la1) / 2) ** 2 + cos(la1) * cos(la2) * sin((lo2 - lo1) / 2) ** 2)))
+    out = []
+    for i in range(n + 1):
+        if d == 0:
+            out.append((a["lat"], a["lng"]))
+            continue
+        f = i / n
+        A, B = sin((1 - f) * d) / sin(d), sin(f * d) / sin(d)
+        x = A * cos(la1) * cos(lo1) + B * cos(la2) * cos(lo2)
+        y = A * cos(la1) * sin(lo1) + B * cos(la2) * sin(lo2)
+        z = A * sin(la1) + B * sin(la2)
+        out.append((degrees(atan2(z, sqrt(x * x + y * y))), degrees(atan2(y, x))))
+    return out
+
+
+def crossed_zone(a, b):
+    """Name of the first conflict zone the straight flight path crosses, or None."""
+    for la, lo in gc_points(a, b, 40):
+        for z in CONFLICT_ZONES:
+            if z[1] <= la <= z[2] and z[3] <= lo <= z[4]:
+                return z[0]
+    return None
+
+
+def ground_kind(a, b, km, solo):
+    """How you would cover this distance on the ground: ('rail'|'bus'|'car', minutes), or None when it is not a sensible overland trip."""
+    if a.get("continent") != b.get("continent") or km > 2600 or not a.get("continent"):
+        return None
+    road = km * 1.3
+    rail_ok = a.get("continent") == "Europe" or (a.get("cca2") in RAIL_WORLD and b.get("cca2") in RAIL_WORLD)
+    if rail_ok:
+        return ("rail", int(road / 100 * 60 + 25))
+    if not solo and km <= 900:
+        return ("car", int(road / 85 * 60))
+    return ("bus", int(road / 65 * 60 + 25))
+
+
+def ground_alt(a, b, km, solo):
+    """Rail first, otherwise bus (in Europe the express bus is always a real option)."""
+    if a.get("continent") != b.get("continent") or km > 2600 or not a.get("continent"):
+        return None
+    k = ground_kind(a, b, km, solo)
+    if k and k[0] == "rail":
+        return k
+    road = km * 1.3
+    return ("bus", int(road / 65 * 60 + 25))
+
+
+def near_airports(p, maxkm=450, limit=5):
+    """Airports around a point, best first: bigger airports win over a slightly closer small one."""
+    c = [(hav(p["lat"], p["lng"], a["lat"], a["lng"]), a) for a in AIRPORTS]
+    c = [(d, a) for d, a in c if d <= maxkm and a["tier"] <= 2]  # tiny airports (tier 3) have no useful long-distance flights: reach the big one by train or bus instead
+    c.sort(key=lambda x: x[0] + (x[1]["tier"] - 1) * 120)
+    return c[:limit]
+
+
+def mk_stop(p):
+    return {"name": p["name"], "lat": p["lat"], "lng": p["lng"], "country": p.get("country", ""), "cca2": p.get("cca2", "")}
+
+
+def ap_stop(a):
+    return {"name": "%s Airport (%s)" % (a["city"], a["code"]), "code": a["code"], "lat": a["lat"], "lng": a["lng"], "country": a["country"], "cca2": a["cca2"]}
+
+
+def ground_leg(a, b, mode, mins, km):
+    return {"mode": mode, "from": a, "to": b, "km": int(km * 1.3), "mins": mins}
+
+
+def flight_mins(km):
+    return int(km / 830 * 60 + 30)
+
+
+def air_leg(a, b, avoid):
+    """One flight; with avoid=True a leg that crosses a conflict zone is bent through a corridor around it."""
+    leg = {"mode": "air", "from": a, "to": b}
+    pts = [a, b]
+    zone = crossed_zone(a, b)
+    if zone:
+        leg["zone"] = zone
+    if zone and avoid:
+        chain = SOUTH_SILK if max(a["lng"], b["lng"]) >= 62 else GULF_SOUTH
+        lo, hi = sorted((a["lng"], b["lng"]))
+        wps = [w for w in chain if lo < w[2] < hi]
+        if a["lng"] > b["lng"]:
+            wps.reverse()
+        if wps:
+            via = [{"name": w[0], "lat": w[1], "lng": w[2], "country": w[3], "cca2": w[4]} for w in wps]
+            pts = [a] + via + [b]
+            leg["via"] = via
+            leg["detour"] = True
+    km = sum(hav(pts[i]["lat"], pts[i]["lng"], pts[i + 1]["lat"], pts[i + 1]["lng"]) for i in range(len(pts) - 1))
+    leg["km"] = int(km)
+    leg["mins"] = flight_mins(km)
+    leg["path"] = [[p["lat"], p["lng"]] for p in pts]
+    return leg
+
+
+def air_plan(o, d, avoid, via=None):
+    """Legs between two airports: direct between two big gateways, otherwise through a connecting hub. Returns (legs, minutes) or None."""
+    A, B = ap_stop(o), ap_stop(d)
+    if via is None and o["tier"] == 1 and d["tier"] == 1:
+        l = air_leg(A, B, avoid)
+        return [l], l["mins"], False
+    if via is None:  # small airport: best hub in between
+        best = None
+        for h in AIRPORTS:
+            if not h["hub"] or h["code"] in (o["code"], d["code"]):
+                continue
+            r = air_plan(o, d, avoid, via=h)
+            if r and (not best or r[1] < best[1]):
+                best = r
+        return best
+    H = ap_stop(via)
+    direct = hav(o["lat"], o["lng"], d["lat"], d["lng"])
+    around = hav(o["lat"], o["lng"], via["lat"], via["lng"]) + hav(via["lat"], via["lng"], d["lat"], d["lng"])
+    if hav(o["lat"], o["lng"], via["lat"], via["lng"]) < 500 or hav(via["lat"], via["lng"], d["lat"], d["lng"]) < 500:
+        return None  # changing planes 300 km from where you started is no real connection
+    if around > max(direct * 1.7, direct + 900):  # a hub far off the way is no real option
+        return None
+    l1, l2 = air_leg(A, H, avoid), air_leg(H, B, avoid)
+    return [l1, l2], l1["mins"] + l2["mins"] + 120, True
+
+
+def best_air(a, b, avoid, force_hub=False, skip_hubs=()):
+    """The quickest door-to-door air plan between two places: feeder to an airport, flights, feeder from an airport."""
+    best = None
+    for do, ao in near_airports(a):
+        for dd, ad in near_airports(b):
+            if ao["code"] == ad["code"]:
+                continue
+            if force_hub:
+                plan = None
+                for h in AIRPORTS:
+                    if not h["hub"] or h["code"] in (ao["code"], ad["code"]) or h["code"] in skip_hubs:
+                        continue
+                    r = air_plan(ao, ad, avoid, via=h)
+                    if r and (not plan or r[1] < plan[1]):
+                        plan = r
+            else:
+                plan = air_plan(ao, ad, avoid)
+            if not plan:
+                continue
+            legs, mins, hubbed = plan
+            pre, post = [], []
+            total = mins + 120 + 45  # check-in and security before, baggage and exit after
+            if do > 25:
+                gk = ground_alt(a, dict(ap_stop(ao), continent=a.get("continent")), do, False) or ("bus", int(do * 1.3 / 65 * 60 + 25))
+                pre = [ground_leg(a, ap_stop(ao), gk[0], gk[1], do)]
+                total += gk[1]
+            if dd > 25:
+                gk = ground_alt(dict(ap_stop(ad), continent=b.get("continent")), b, dd, False) or ("bus", int(dd * 1.3 / 65 * 60 + 25))
+                post = [ground_leg(ap_stop(ad), b, gk[0], gk[1], dd)]
+                total += gk[1]
+            if best is None or total < best[0]:
+                best = (total, pre + legs + post, hubbed and legs[0]["to"].get("code"))
+    return best
+
+
+def plan_segment(a, b, solo, avoid):
+    """All sensible ways to get from stop a to stop b: {'fast':..., 'hub':..., 'ground':...}, each a (minutes, legs) pair."""
+    km = hav(a["lat"], a["lng"], b["lat"], b["lng"])
+    out = {}
+    g = ground_alt(a, b, km, solo)
+    gk = ground_kind(a, b, km, solo)
+    if gk:
+        out["fast_ground"] = (gk[1], [ground_leg(mk_stop(a), mk_stop(b), gk[0], gk[1], km)])
+    if g:
+        out["ground"] = (g[1], [ground_leg(mk_stop(a), mk_stop(b), g[0], g[1], km)])
+    if km >= 700:  # shorter trips are not worth a flight
+        fast = best_air(a, b, avoid)
+        if fast:
+            out["fast_air"] = (fast[0], fast[1])
+            hub = best_air(a, b, avoid, force_hub=True, skip_hubs=(fast[2],) if fast[2] else ()) if km >= 1500 else None
+            if hub:
+                out["hub"] = (hub[0], hub[1])
+    return out
+
+
+def describe(legs):
+    """Plain-English steps: 'Start from Innsbruck, take a bus to Munich Airport (MUC), then fly to Delhi (DEL).'"""
+    words = {"rail": "take a train", "bus": "take a bus", "car": "drive", "air": "fly"}
+    steps = []
+    for i, l in enumerate(legs):
+        dest = l["to"]["name"]
+        if l["mode"] == "air":
+            via = l.get("via")
+            extra = (" (flying around the conflict zone via the %s)" % " and ".join(v["name"] for v in via)) if via else ""
+            steps.append(("fly to %s%s" % (dest, extra)))
+        else:
+            steps.append("%s to %s" % (words[l["mode"]], dest))
+    s = "Start from %s, " % legs[0]["from"]["name"]
+    s += steps[0]
+    for st in steps[1:]:
+        s += ", then " + st
+    return s + "."
+
+
+def add_links(leg, solo):
+    """Direct links to the official or well-known booking sites for this leg (no prices, no scraping)."""
+    a, b, m = leg["from"], leg["to"], leg["mode"]
+    links = []
+    if m == "air":
+        o, d = a.get("code"), b.get("code")
+        links.append({"label": "Google Flights", "url": "https://www.google.com/travel/flights?q=" + quote("Flights from %s to %s" % (o or a["name"], d or b["name"]))})
+        for code in (o, d):
+            if code in AIRLINE_SITE and AIRLINE_SITE[code][0] not in [x["label"] for x in links]:
+                links.append({"label": AIRLINE_SITE[code][0], "url": AIRLINE_SITE[code][1]})
+    elif m == "rail":
+        for cc in (a.get("cca2"), b.get("cca2")):
+            if cc in RAIL_SITE and RAIL_SITE[cc][0] not in [x["label"] for x in links]:
+                links.append({"label": RAIL_SITE[cc][0], "url": RAIL_SITE[cc][1]})
+        links.append({"label": "Trainline", "url": "https://www.thetrainline.com"})
+    elif m == "bus":
+        links.append({"label": "FlixBus", "url": "https://global.flixbus.com"})
+        links.append({"label": "RegioJet", "url": "https://www.regiojet.com"})
+    elif m == "car":
+        links.append({"label": "Google Maps", "url": "https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=%s&destination=%s" % (quote(a["name"]), quote(b["name"]))})
+    if m in ("rail", "bus"):
+        links.append({"label": "Rome2rio", "url": "https://www.rome2rio.com/map/%s/%s" % (quote(a["name"].split(" Airport")[0]), quote(b["name"].split(" Airport")[0]))})
+    leg["links"] = links
+
+
+def finish_option(oid, title, tag, legs, solo):
+    for l in legs:
+        add_links(l, solo)
+    mins = sum(l["mins"] for l in legs)
+    for i, l in enumerate(legs):  # airport time: check-in and security before a flight, baggage after, and a 2 hour change between two flights
+        if l["mode"] == "air":
+            if i > 0 and legs[i - 1]["mode"] == "air":
+                mins += 120
+            else:
+                mins += 120
+            if i == len(legs) - 1 or legs[i + 1]["mode"] != "air":
+                mins += 45
+    transfers = max(0, len(legs) - 1)
+    countries, seen = [], set()
+
+    def add(name, cc, role):
+        if name and name not in seen:
+            seen.add(name)
+            countries.append({"name": name, "cca2": cc, "role": role})
+    for i, l in enumerate(legs):
+        add(l["from"].get("country"), l["from"].get("cca2"), "origin" if i == 0 else "transit")
+        for v in l.get("via") or []:
+            add(v["country"], v["cca2"], "airspace")
+        add(l["to"].get("country"), l["to"].get("cca2"), "destination" if i == len(legs) - 1 else "transit")
+    last = legs[-1]["to"]
+    for c in countries:  # the very last country is the destination even when an earlier leg passed through it
+        c["role"] = "destination" if c["name"] == last.get("country") else c["role"]
+    zone = next((l["zone"] for l in legs if l.get("zone") and not l.get("detour")), None)
+    return {"id": oid, "title": title, "tag": tag, "summary": describe(legs), "legs": legs, "mins": mins, "km": sum(l["km"] for l in legs),
+            "transfers": transfers, "countries": countries, "warning": ("Crosses " + zone + ", which many airlines avoid. Turn on Airspace Detours to see the way around.") if zone else "",
+            "detour": any(l.get("detour") for l in legs)}
+
+
+def route_options(stops, solo, avoid):
+    """Build the option cards for a trip of one or more segments."""
+    segs = [plan_segment(stops[i], stops[i + 1], solo, avoid) for i in range(len(stops) - 1)]
+    if any(not s for s in segs):
+        return []
+
+    def pick(order):
+        legs, mins = [], 0
+        for s in segs:
+            k = next((x for x in order if x in s), None)
+            if not k:
+                return None
+            legs += s[k][1]
+            mins += s[k][0]
+        return mins, legs
+    opts = []
+    f = [pick(("fast_ground", "fast_air", "ground"))]
+    air_fast = pick(("fast_air", "fast_ground", "ground"))
+    cands = [x for x in (f[0], air_fast) if x]
+    fastest = min(cands, key=lambda x: x[0]) if cands else None
+    seen_keys = set()
+
+    def sig(legs):
+        return "|".join("%s:%s>%s" % (l["mode"], l["from"].get("code") or l["from"]["name"], l["to"].get("code") or l["to"]["name"]) for l in legs)
+    if fastest:
+        seen_keys.add(sig(fastest[1]))
+        opts.append(finish_option("fast", "Fastest", "Quickest overall", fastest[1], solo))
+    hub = pick(("hub", "fast_ground", "fast_air", "ground"))
+    if hub and sig(hub[1]) not in seen_keys:
+        seen_keys.add(sig(hub[1]))
+        opts.append(finish_option("hub", "Connecting / Budget hub", "Via a big hub, usually the cheaper kind of ticket", hub[1], solo))
+    gr = pick(("ground",))
+    if gr and sig(gr[1]) not in seen_keys:
+        seen_keys.add(sig(gr[1]))
+        opts.append(finish_option("ground", "Rail / Bus alternative", "No flights", gr[1], solo))
+    if not avoid:  # the way around a conflict zone, shown as its own card
+        bent = [plan_segment(stops[i], stops[i + 1], solo, True) for i in range(len(stops) - 1)]
+        dt = None
+        legs, mins, ok = [], 0, True
+        for s in bent:
+            k = next((x for x in ("fast_air", "hub") if x in s), None)
+            if not k:
+                ok = False
+                break
+            legs += s[k][1]
+            mins += s[k][0]
+        if ok and any(l.get("detour") for l in legs) and sig(legs) + "d" not in seen_keys:
+            opts.append(finish_option("detour", "Airspace detour", "Flies around the conflict zone", legs, solo))
+    return opts
+
+
+def split_route(q):
+    parts = re.split(r"\s*(?:->|\u2192|\u2794|=>|>|\u2013|\u2014)\s*|\s+to\s+|\s+nach\s+|\s+a\s+(?=[A-Z])", q.strip())
+    return [p.strip(" ,") for p in parts if p.strip(" ,")][:6]
+
+
+def route_api(path):
+    qs = parse_qs(urlparse(path).query)
+    q = qs.get("q", [""])[0].strip()[:200]
+    solo = qs.get("solo", ["0"])[0] == "1"
+    avoid = qs.get("avoid", ["0"])[0] == "1"
+    names = split_route(q)
+    if len(names) < 2:
+        return {"error": "Type a start and a destination, like \u201cInnsbruck to India\u201d or \u201cRome -> Vienna -> Tokyo\u201d"}
+    stops = []
+    for n in names:
+        r = place_api("/x?q=" + quote(n))
+        if not r or r.get("error"):
+            return {"error": "Could not find \u201c%s\u201d" % n}
+        c = r.get("country") or {}
+        if r["kind"] == "city":
+            c0 = r["city"]
+            stops.append({"name": c0["name"], "lat": c0["lat"], "lng": c0["lng"], "country": c.get("name", ""), "cca2": c.get("cca2", ""), "cca3": c.get("cca3", ""), "continent": c.get("continent", "")})
+        else:
+            cap = r.get("cap") or {}
+            has = cap.get("lat") is not None
+            stops.append({"name": cap["name"] if has else c["name"], "lat": cap["lat"] if has else c["lat"], "lng": cap["lng"] if has else c["lng"],
+                          "country": c["name"], "cca2": c.get("cca2", ""), "cca3": c.get("cca3", ""), "continent": c.get("continent", "")})
+    for i in range(len(stops) - 1):
+        if hav(stops[i]["lat"], stops[i]["lng"], stops[i + 1]["lat"], stops[i + 1]["lng"]) < 15:
+            return {"error": "%s and %s are the same place" % (stops[i]["name"], stops[i + 1]["name"])}
+    opts = route_options(stops, solo, avoid)
+    if not opts:
+        return {"error": "No sensible route found between those places"}
+    return {"stops": stops, "options": opts, "solo": solo, "avoid": avoid}
+
+
 # ---------- how many laps does this race have? (same circuit in the last two seasons) ----------
 f1_laps_cache = {}
 
@@ -1847,6 +2337,67 @@ def f1_total_laps(kind):
         return best or None
     except Exception:
         return None
+
+
+# ---------- translating articles (titles, summaries, popup text) into the chosen language ----------
+TR_LANGS = {"en", "de", "it", "fr", "es", "pt", "nl", "pl", "tr", "ru", "uk", "ar", "zh-CN", "ja", "ko", "hi"}
+tr_cache, tr_sem = {}, threading.Semaphore(2)
+
+
+def gtx(text, to):
+    """One call to Google's free translate endpoint (no key). The source language is detected automatically."""
+    d = om_get("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=%s&dt=t&q=%s" % (to, quote(text)), 10)
+    return "".join(seg[0] for seg in d[0] if seg and seg[0])
+
+
+def translate_batch(texts, to):
+    """Translate a list of short texts. Several are sent in one request (one per line) to save calls; results are remembered.
+    A text that could not be translated comes back as None, so the page simply keeps the original."""
+    out = [None] * len(texts)
+    if to not in TR_LANGS:
+        return out
+    todo = []
+    for i, t in enumerate(texts):
+        t = re.sub(r"\s+", " ", (t or "")).strip()
+        if not t:
+            out[i] = ""
+            continue
+        c = tr_cache.get((to, t))
+        if c is not None:
+            out[i] = c
+        else:
+            todo.append((i, t[:600]))
+    groups, cur, size = [], [], 0
+    for i, t in todo:
+        if cur and (size + len(t) > 1400 or len(cur) >= 20):
+            groups.append(cur)
+            cur, size = [], 0
+        cur.append((i, t))
+        size += len(t) + 1
+    if cur:
+        groups.append(cur)
+    with tr_sem:
+        for g in groups:
+            parts = [t for _, t in g]
+            try:
+                res = gtx("\n".join(parts), to).split("\n")
+                if len(res) != len(parts):
+                    raise ValueError("lines got merged")
+            except Exception:
+                res = []
+                for p in parts:  # fall back to one request per text
+                    try:
+                        res.append(gtx(p, to))
+                    except Exception:
+                        res.append(None)
+            for (i, t), r in zip(g, res):
+                if r and r.strip():
+                    out[i] = r.strip()
+                    if len(tr_cache) > 20000:
+                        tr_cache.clear()
+                    tr_cache[(to, t)] = out[i]
+            time.sleep(0.15)
+    return out
 
 
 # ---------- service worker: lets the page be installed, and shows the last news when offline ----------
@@ -2001,10 +2552,16 @@ button:active,a.ext:active{opacity:.7}
 body{top:0!important;position:static!important}.goog-text-highlight{background:none!important;box-shadow:none!important}
 #langbtn.on{background:var(--ac);color:#fff;border-color:var(--ac)}
 #lang{display:none;position:fixed;inset:0;z-index:45}#lang.show{display:block}.lang-bg{position:absolute;inset:0;background:rgba(0,0,0,.45)}
-.lang-box{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:min(520px,100%);max-height:78vh;max-height:78dvh;overflow-y:auto;overscroll-behavior:contain;background:var(--card);color:var(--tx);border-radius:18px 18px 0 0;padding:10px 16px 34px;animation:sheet .22s ease-out}
+.lang-box{position:absolute;left:50%;bottom:0;transform:translateX(-50%);width:min(520px,100%);max-height:78vh;max-height:78dvh;overflow-y:auto;overscroll-behavior:contain;background:var(--card);color:var(--tx);border-radius:18px 18px 0 0;padding:10px 16px 34px;animation:langsheet .22s ease-out}
+@keyframes langsheet{from{transform:translate(-50%,36px);opacity:0}to{transform:translate(-50%,0);opacity:1}}
+.lang-top{touch-action:none;padding-bottom:4px}
+.flagrow{display:flex;align-items:center;gap:12px;margin:0 0 10px;font:700 20px Georgia,serif}.flag{width:64px;height:auto;border:1px solid var(--bd);border-radius:4px}
 .lrow{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0;border-top:1px solid var(--bd);background:none;color:var(--tx);padding:14px 4px;font:17px system-ui;cursor:pointer}.lrow.on{color:var(--ac);font-weight:700}
 #globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
 #gcard{margin-top:12px}#gcard .tbl th{width:34%}
+#rq{flex:1;min-width:0}.rtopt{border:1px solid var(--bd);background:var(--card);border-radius:12px;padding:10px 12px;margin:8px 0;cursor:pointer}.rtopt.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+.rtopt h3{margin:0 0 2px;font:700 16px Georgia,serif;display:flex;justify-content:space-between;gap:8px}.rtstat{font-size:13px;color:var(--mut)}.rtwarn{color:var(--neg);font-size:13px;margin-top:4px}
+.rtsum{background:var(--card);border-left:4px solid var(--ac);padding:10px 12px;margin:12px 0;font-size:15px;border-radius:0 8px 8px 0}.rtleg{border-top:1px solid var(--bd);padding:8px 0;font-size:14px}.rtleg a{margin-right:12px;display:inline-block;padding:3px 0}
 .tl{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin:0 6px}.tlb,.rd img.tlb{width:64px;height:64px;max-height:none;object-fit:contain;margin:0 0 2px;display:block}
 .mh{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;text-align:center;margin:10px 0 6px}.mt{display:flex;flex-direction:column;align-items:center;gap:4px}
 .mn{font-weight:700;font-size:15px;line-height:1.2}.msc{font:700 36px/1.1 Georgia,serif}.ms{font-size:13px;color:var(--mut)}
@@ -2062,14 +2619,17 @@ body{top:0!important;position:static!important}.goog-text-highlight{background:n
  <button class="act" id="f-reset" style="display:none" onclick="resetFilters()">Reset filters</button>
  <input id="q" placeholder="Search the archive…" oninput="query=this.value.toLowerCase();render()"></div>
  <div id="livebar" class="notranslate"></div>
- <div id="globebox"><div class="bar"><input id="gq" class="kwin" placeholder="Search a country or city…" onkeydown="if(event.key==='Enter')worldSearch()"><button class="chip" onclick="worldSearch()">Search</button></div><p class="meta" id="gmsg"></p><div id="globe"></div><div id="gcard"></div></div>
+ <div id="globebox"><div class="bar"><button class="chip on" data-gm="search" onclick="gMode('search')">🔎 Search</button><button class="chip" data-gm="route" onclick="gMode('route')">🧭 Route Explorer</button></div>
+ <div id="gsearch"><div class="bar"><input id="gq" class="kwin" placeholder="Search a country or city…" onkeydown="if(event.key==='Enter')worldSearch()"><button class="chip" onclick="worldSearch()">Search</button></div></div>
+ <div id="rtbar" style="display:none"><div class="bar"><input id="rq" class="kwin" placeholder="Innsbruck to India · Rome -> Vienna -> Tokyo" onkeydown="if(event.key==='Enter')rtPlan()"><button class="chip" onclick="rtPlan()">Plan</button></div><div class="bar hs" id="rtctl"></div></div>
+ <p class="meta" id="gmsg"></p><div id="globe"></div><div id="gcard"></div><div id="rtpanel" class="notranslate" style="display:none"></div></div>
  <h1 id="h-top" class="page-title">Latest</h1><div id="top"></div>
  <h2 id="h-rest" class="sec"></h2><div id="rest"></div>
  <p class="meta" id="status"></p><div id="toast"></div><div id="reader"></div>
 </main>
 <div id="google_translate_element"></div>
-<div id="lang" class="notranslate" translate="no"><div class="lang-bg" onclick="closeLang()"></div><div class="lang-box"><div class="sheet-grab" style="margin:0 auto 10px"></div>
- <b>Translate the page</b><p class="meta" style="margin:4px 0 8px">Uses Google Translate: the text on the page is sent to Google.</p><div id="lang-list"></div></div></div>
+<div id="lang" class="notranslate" translate="no"><div class="lang-bg" onclick="closeLang()"></div><div class="lang-box"><div class="lang-top"><div class="sheet-grab" style="margin:0 auto 10px"></div>
+ <b>Language</b><p class="meta" style="margin:4px 0 8px">Original keeps everything as published. A language translates the page and the foreign articles (titles, summaries, popup text) with Google Translate, so their text is sent to Google.</p></div><div id="lang-list"></div></div></div>
 <nav id="bnav" aria-label="Sections"></nav>
 <div id="sheet"><div class="sheet-bg" onclick="closeSheet()"></div><div class="sheet-box"><div class="sheet-grabzone"><div class="sheet-grab"></div></div>
  <div class="sheet-head"><b>All sections</b><button class="act" id="sheet-edit" onclick="toggleEdit()">Edit bottom bar</button></div>
@@ -2275,6 +2835,7 @@ function renderCore(){
   ht.textContent="Economics";
   top.innerHTML=econTabs(view)+skTabs()+(sk.tab==="movers"?skMovers():skOver());
   st.textContent="";return}
+ if(view==="globe"&&rt.mode==="route"){ht.textContent="Globe";top.innerHTML=rtNews();st.textContent="";return}
  if(view==="globe"){ht.textContent="Globe";const wl=world.sel?worldNewsList():[];
   top.innerHTML=world.sel?`<h2 class="sec">News about ${esc(world.sel.name)}</h2>`+(wl.length?grid(wl.slice(0,18)):"<p class='meta'>No headlines mention it right now.</p>"):"<p class='meta'>Search a country or a city, or tap a country on the globe, to see news about it.</p>";
   st.textContent="";return}
@@ -2455,14 +3016,17 @@ async function worldOpen(){
 const worldPause=()=>{if(world.g)world.g.pauseAnimation()};
 window.addEventListener("resize",()=>{if(world.g)sizeGlobe()});
 const altFor=a=>a>5e6?2.3:a>1e6?1.8:a>1e5?1.3:0.9;
+const fmtPop=n=>n>=1e9?(n/1e9).toFixed(2)+" billion":n>=1e6?(n/1e6).toFixed(1)+" million":n>=1e3?Math.round(n/1e3)+" thousand":String(n);
+const flagHtml=c=>c&&c.cca2?`<div class="flagrow notranslate"><img class="flag" src="https://flagcdn.com/w160/${esc(String(c.cca2).toLowerCase())}.png" alt="" onerror="this.remove()"><span>${esc(c.name)}</span></div>`:"";
 function showPlace(r){const box=document.getElementById("gcard");
  if(!r||r.error){box.innerHTML=`<p class="meta">${esc(r&&r.error||"Nothing found")}</p>`;return}
  const c=r.country||{},ll=(a,b)=>Number(a).toFixed(4)+", "+Number(b).toFixed(4),city=r.kind==="city"?r.city:null;
  world.sel=c.cca3?c:null;world.place=city;
- const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Lat / Lng",ll(c.lat,c.lng)]];
- box.innerHTML=`<table class="tbl notranslate">${rows.filter(x=>x[1]||x[0]==="Capital").map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1]||"—")}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
- if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:fold(r.cap.name),color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:fold(city.name),color:"#ffd000"});world.g.pointsData(m).labelsData(m);
+ const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Population",c.pop?fmtPop(c.pop):""],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Population",c.pop?fmtPop(c.pop):""],["Lat / Lng",ll(c.lat,c.lng)]];
+ box.innerHTML=`${flagHtml(c)}<table class="tbl notranslate">${rows.filter(x=>x[1]||x[0]==="Capital").map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1]||"—")}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
+ if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:fold(r.cap.name),color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:fold(city.name),color:"#ffd000"});{const mm=m.concat(rtPts());world.g.pointsData(mm).labelsData(mm)}
   if(city)world.g.pointOfView({lat:city.lat,lng:city.lng,altitude:0.5},1600);else world.g.pointOfView({lat:c.lat,lng:c.lng,altitude:altFor(c.area)},1600)}
+ if(rt.mode==="route"&&c.name){rt.tab=c.name;rt.focusC=c}
  render()}
 function worldSearch(){const q=(document.getElementById("gq").value||"").trim();if(q.length<2)return;
  fetch("/api/place?q="+encodeURIComponent(q)).then(r=>r.json()).then(showPlace).catch(()=>showPlace({error:"Search is unavailable right now"}))}
@@ -2471,6 +3035,101 @@ function worldNewsList(){const c=world.sel;if(!c)return [];
  const names=[c.name,...(ALIAS[c.name]||[])].map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,"\\$&"));
  const rx=new RegExp("(^|[^A-Za-z])(?:"+names.join("|")+")($|[^A-Za-z])");
  return news.filter(n=>rx.test(n.title)).sort((a,b)=>b.score-a.score)}
+// ---- Globe tab: Route Explorer (plan a trip, see it on the globe, read only the travel-operational news for the countries on the way)
+const rt={mode:"search",cur:null,sel:0,solo:!!ld("wn_rsolo",false),avoid:!!ld("wn_ravoid",false),busy:false,tab:"all",focusC:null,q:"",recent:ld("wn_rroutes",[]),inited:false,tick:0};
+const MODE_E={air:"✈️",rail:"🚆",bus:"🚌",car:"🚗"},MODE_C={air:"#ffd000",rail:"#5ec8ff",bus:"#7dff9a",car:"#ff9f5a"};
+const flagE=cc=>cc&&cc.length===2?String.fromCodePoint(...[...cc.toUpperCase()].map(c=>127397+c.charCodeAt(0))):"";
+const fmtDur=m=>Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m";
+const rxEsc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
+const OPS_RX=/strike|walkout|industrial action|stoppage|sciopero|scioperi|streik|ausstand|gr[eè]ve|huelga|greve|airspace|no-fly|notam|flights? (?:cancel|suspend|ban|halt|disrupt|delay)|cancel+ed flights|airport|airline|air traffic|\brail(?:way|ways)?\b|\btrains? (?:cancel|suspend|disrupt|delay|halt)|ferrovi|\bbahn\b|\btreni\b|\bvisa\b|entry (?:ban|rule|requirement|restriction)|border (?:clos|control|crossing|check)|schengen|etias|passport control|ground stop|runway|hurricane|typhoon|cyclone|blizzard|flood|volcano|ash cloud|bus drivers?|\bferr(?:y|ies)\b|port clos|brenner|autobahn|motorway clos/i;
+const OPS_NO=/top \d+|best (?:hotels?|places|beaches|restaurants|cities)|things to do|travel guide|bucket list|where to stay|honeymoon|hotel review|instagram|influencer|celebrity/i;
+const rtMsg=t=>worldMsg(t);
+function rtList(){const o=rt.cur&&rt.cur.options[rt.sel];return o?o.countries:[]}
+function rtPts(){if(rt.mode!=="route"||!rt.cur)return [];const o=rt.cur.options[rt.sel];if(!o)return [];const m=[],seen=new Set(),add=(p,name,color)=>{const k=p.lat+","+p.lng;if(seen.has(k))return;seen.add(k);m.push({lat:p.lat,lng:p.lng,name:fold(name),color})};
+ const st=rt.cur.stops;st.forEach((s,i)=>add(s,s.name,i===0?"#7dff9a":i===st.length-1?"#ff6b6b":"#ffd000"));
+ o.legs.forEach(l=>{[l.from,l.to].forEach(p=>{if(p.code)add(p,p.code,"#d0d0d0")});(l.via||[]).forEach(v=>add(v,v.name.replace(" corridor",""),"#ff9f5a"))});return m}
+function gMode(m){rt.mode=m;const d=(id,on)=>{const e=document.getElementById(id);if(e)e.style.display=on?"":"none"};
+ d("gsearch",m==="search");d("gcard",m==="search");d("rtbar",m==="route");d("rtpanel",m==="route");
+ document.querySelectorAll("[data-gm]").forEach(b=>b.classList.toggle("on",b.dataset.gm===m));
+ rtMsg("");
+ if(m==="route"){rtPanel();if(rt.cur&&world.g)rtDraw(false)}else rtClear();
+ render()}
+function rtClear(){const g=world.g;if(!g||!rt.inited)return;g.arcsData([]).pathsData([]).htmlElementsData([]);if(world.sel||world.place)return;g.pointsData([]).labelsData([])}
+function rtInit(g){if(rt.inited)return;rt.inited=true;
+ g.arcStartLat("sLat").arcStartLng("sLng").arcEndLat("eLat").arcEndLng("eLng").arcColor(d=>d.color).arcStroke(0.45).arcDashLength(0.45).arcDashGap(0.22).arcDashAnimateTime(0)
+  .arcAltitude(d=>d.air?null:0.012).arcAltitudeAutoScale(0.32)
+  .pathPoints("pts").pathPointLat(p=>p[0]).pathPointLng(p=>p[1]).pathPointAlt(0.006).pathColor(d=>d.color).pathStroke(1.1).pathDashLength(0.03).pathDashGap(0.012).pathDashAnimateTime(0)
+  .htmlLat("lat").htmlLng("lng").htmlElement(d=>{const el=document.createElement("div");el.style.cssText="font-size:24px;line-height:1;pointer-events:none;transform:translate(-50%,-50%);filter:drop-shadow(0 0 4px #000)";el.textContent=d.e;d.el=el;return el})}
+const waitGlobe=async()=>{for(let i=0;i<60&&!world.g;i++){if(!world.loading)worldOpen();await new Promise(r=>setTimeout(r,250))}return world.g};
+const toXYZ=(la,lo)=>{const a=la*Math.PI/180,b=lo*Math.PI/180;return [Math.cos(a)*Math.cos(b),Math.cos(a)*Math.sin(b),Math.sin(a)]};
+function slerp(a,b,n){const A=toXYZ(a[0],a[1]),B=toXYZ(b[0],b[1]);const dot=Math.max(-1,Math.min(1,A[0]*B[0]+A[1]*B[1]+A[2]*B[2])),w=Math.acos(dot),out=[];
+ for(let i=0;i<=n;i++){const f=i/n;let p;if(w<1e-6)p=A;else{const s=Math.sin(w),k1=Math.sin((1-f)*w)/s,k2=Math.sin(f*w)/s;p=[k1*A[0]+k2*B[0],k1*A[1]+k2*B[1],k1*A[2]+k2*B[2]]}
+  out.push([Math.atan2(p[2],Math.hypot(p[0],p[1]))*180/Math.PI,Math.atan2(p[1],p[0])*180/Math.PI])}return out}
+function rtFly(o){const st=o.legs.map(l=>l.from).concat([o.legs[o.legs.length-1].to]);let v=[0,0,0],far=0;st.forEach(p=>{const x=toXYZ(p.lat,p.lng);v=v.map((t,i)=>t+x[i])});
+ const la=Math.atan2(v[2],Math.hypot(v[0],v[1]))*180/Math.PI,lo=Math.atan2(v[1],v[0])*180/Math.PI;
+ st.forEach(p=>{const a=toXYZ(la,lo),b=toXYZ(p.lat,p.lng);far=Math.max(far,Math.acos(Math.max(-1,Math.min(1,a[0]*b[0]+a[1]*b[1]+a[2]*b[2])))*6371)});
+ world.g.pointOfView({lat:la,lng:lo,altitude:Math.min(2.8,Math.max(0.8,far/5500*2.2))},1400)}
+// every point the vehicle passes, with the mode of that part of the trip
+function rtTrack(o){const pts=[];o.legs.forEach(l=>{let seg;
+  if(l.mode==="air"){seg=[];const p=l.path;for(let i=0;i<p.length-1;i++){const s=slerp(p[i],p[i+1],28);seg=seg.concat(i?s.slice(1):s)}}
+  else if(l.pts)seg=l.pts;else seg=slerp([l.from.lat,l.from.lng],[l.to.lat,l.to.lng],16);
+  seg.forEach(q=>pts.push({lat:q[0],lng:q[1],mode:l.mode}))});return pts}
+async function rtDraw(animate){const g=world.g,o=rt.cur&&rt.cur.options[rt.sel];if(!g||!o)return;rtInit(g);const my=++rt.tick;
+ const arcs=[],paths=[];
+ o.legs.forEach(l=>{if(l.mode==="air"){const p=l.path;for(let i=0;i<p.length-1;i++)arcs.push({sLat:p[i][0],sLng:p[i][1],eLat:p[i+1][0],eLng:p[i+1][1],color:MODE_C.air,air:true})}
+  else if(l.pts)paths.push({pts:l.pts,color:MODE_C[l.mode]});else arcs.push({sLat:l.from.lat,sLng:l.from.lng,eLat:l.to.lat,eLng:l.to.lng,color:MODE_C[l.mode],air:false})});
+ const pts=rtPts().concat(world.place?[{lat:world.place.lat,lng:world.place.lng,name:fold(world.place.name),color:"#ffd000"}]:[]);
+ g.pointsData(pts).labelsData(pts);rtFly(o);
+ const settle=()=>{if(my!==rt.tick)return;g.htmlElementsData([]).arcsTransitionDuration(animate?700:0).arcsData(arcs).pathsData(paths)};
+ if(!animate){g.arcsData([]).pathsData([]);settle();rtSnap(o,my);return}
+ g.arcsData([]).pathsData([]);const tr=rtTrack(o),m={lat:tr[0].lat,lng:tr[0].lng,e:MODE_E[tr[0].mode],el:null},t0=performance.now(),D=2500;
+ g.htmlElementsData([m]);
+ const step=now=>{if(my!==rt.tick)return;const f=Math.min(1,(now-t0)/D),i=Math.min(tr.length-1,Math.round(f*(tr.length-1))),p=tr[i];
+  m.lat=p.lat;m.lng=p.lng;if(m.el)m.el.textContent=MODE_E[p.mode];g.htmlElementsData([m]);
+  if(f<1)requestAnimationFrame(step);else{settle();rtSnap(o,my)}};
+ requestAnimationFrame(step)}
+// bus and car legs follow real roads (OSRM, asked from this device). Rail and flights stay as lines.
+async function rtSnap(o,my){let changed=false;
+ for(const l of o.legs){if(!(l.mode==="bus"||l.mode==="car")||l.pts||l.km>1200||l.snapTried)continue;l.snapTried=true;
+  try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),6000);
+   const j=await fetch("https://router.project-osrm.org/route/v1/driving/"+l.from.lng+","+l.from.lat+";"+l.to.lng+","+l.to.lat+"?overview=simplified&geometries=geojson",{signal:ac.signal}).then(r=>r.json());clearTimeout(to);
+   const c=j&&j.routes&&j.routes[0]&&j.routes[0].geometry&&j.routes[0].geometry.coordinates;if(c&&c.length>1){l.pts=c.map(x=>[x[1],x[0]]);changed=true}}catch(e){}}
+ if(changed&&my===rt.tick){const g=world.g,paths=[],arcs=[];
+  o.legs.forEach(l=>{if(l.mode==="air"){const p=l.path;for(let i=0;i<p.length-1;i++)arcs.push({sLat:p[i][0],sLng:p[i][1],eLat:p[i+1][0],eLng:p[i+1][1],color:MODE_C.air,air:true})}
+   else if(l.pts)paths.push({pts:l.pts,color:MODE_C[l.mode]});else arcs.push({sLat:l.from.lat,sLng:l.from.lng,eLat:l.to.lat,eLng:l.to.lng,color:MODE_C[l.mode],air:false})});
+  g.arcsTransitionDuration(0).arcsData(arcs).pathsData(paths)}}
+async function rtPlan(q,animate){q=(q||document.getElementById("rq").value||"").trim();if(q.length<3||rt.busy)return;rt.busy=true;rtMsg("Planning the route…");
+ try{const r=await fetch("/api/route?q="+encodeURIComponent(q)+"&solo="+(rt.solo?1:0)+"&avoid="+(rt.avoid?1:0)).then(r=>r.json());
+  if(!r||r.error){rtMsg(r&&r.error||"Route planning is unavailable right now");rt.busy=false;return}
+  rt.cur=r;rt.sel=0;rt.tab="all";rt.focusC=null;rt.q=q;document.getElementById("rq").value=q;rtMsg("");
+  rt.recent=[q,...rt.recent.filter(x=>x!==q)].slice(0,5);sv("wn_rroutes",rt.recent);
+  rtPanel();render();await waitGlobe();if(world.g)rtDraw(animate!==false)}
+ catch(e){rtMsg("Route planning is unavailable right now")}
+ rt.busy=false}
+function rtToggle(k){rt[k]=!rt[k];sv(k==="solo"?"wn_rsolo":"wn_ravoid",rt[k]);rtPanel();if(rt.cur)rtPlan(rt.q,false)}
+function rtPick(i){rt.sel=i;rt.tab="all";rt.focusC=null;rtPanel();render();rtDraw(false)}
+function rtGo(i){rtPlan(rt.recent[i],true)}
+function rtTab(t){rt.tab=t;render()}
+function rtPanel(){const box=document.getElementById("rtpanel"),bar=document.getElementById("rtctl");if(!box)return;
+ if(bar)bar.innerHTML=`<button class="chip${rt.solo?" on":""}" onclick="rtToggle('solo')">🚗 Solo Mode (No Cars): ${rt.solo?"on":"off"}</button><button class="chip${rt.avoid?" on":""}" onclick="rtToggle('avoid')">⚠️ Airspace Detours: ${rt.avoid?"on":"off"}</button>`+rt.recent.map((q,i)=>`<button class="chip" onclick="rtGo(${i})">${esc(q)}</button>`).join("");
+ const r=rt.cur;if(!r){box.innerHTML="<p class='meta'>Type a start and a destination, for example “Innsbruck to India” or “Rome -> Vienna -> Tokyo”.</p>";return}
+ const cards=r.options.map((o,i)=>`<div class="rtopt${i===rt.sel?" on":""}" onclick="rtPick(${i})"><h3><span>${esc(o.title)}</span><span>${fmtDur(o.mins)}</span></h3><div class="rtstat">${esc(o.tag)} · ${o.legs.map(l=>MODE_E[l.mode]).join(" ")} · ${o.km.toLocaleString()} km · ${o.transfers} change${o.transfers===1?"":"s"}</div>${o.warning?`<div class="rtwarn">⚠️ ${esc(o.warning)}</div>`:""}</div>`).join("");
+ const o=r.options[rt.sel],legs=o.legs.map(l=>`<div class="rtleg"><b>${MODE_E[l.mode]} ${esc(l.from.name)} → ${esc(l.to.name)}</b><div class="rtstat">${fmtDur(l.mins)} · ${l.km.toLocaleString()} km${l.detour?" · bent around the conflict zone":""}</div><div>${(l.links||[]).map(k=>`<a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.label)} ↗</a>`).join("")}</div></div>`).join("");
+ box.innerHTML=`${cards}<div class="rtsum notranslate"><b>In plain English</b><br>${esc(o.summary)}</div>${legs}<p class="meta">Travel times are estimates (travel to the airport, 2 h before a flight, 2 h to change planes). No live prices and no live schedules: always check the official site. Flight corridors around conflict zones are indicative.</p>`}
+function rtNews(){const o=rt.cur&&rt.cur.options[rt.sel];
+ if(!o)return "<p class='meta'>Plan a route to see the travel news (strikes, airspace closures, entry rules, severe weather) for the countries on the way.</p>";
+ const cities={};o.legs.forEach(l=>{[l.from,l.to].forEach(p=>{if(p.country){const c=(p.name||"").replace(/ Airport \(.*\)$/,"");if(c&&!/corridor$/.test(c))(cities[p.country]=cities[p.country]||new Set()).add(c)}})});
+ const role={origin:"",transit:" (Transit hub)",airspace:" (Airspace)",destination:""};
+ const tabs=o.countries.map(c=>({id:c.name,label:flagE(c.cca2)+" "+c.name+(role[c.role]||""),names:[c.name,...(ALIAS[c.name]||[]),...(cities[c.name]||[])]}));
+ if(rt.focusC&&!tabs.some(t=>t.id===rt.focusC.name))tabs.push({id:rt.focusC.name,label:"📍 "+rt.focusC.name,names:[rt.focusC.name,...(ALIAS[rt.focusC.name]||[])]});
+ const ops=names=>{const rx=new RegExp("(^|[^A-Za-z])(?:"+names.map(rxEsc).join("|")+")($|[^A-Za-z])");return news.filter(n=>rx.test(n.title)&&OPS_RX.test(n.title+" "+(n.summary||""))&&!OPS_NO.test(n.title)).sort((a,b)=>b.score-a.score)};
+ const per={};tabs.forEach(t=>per[t.id]=ops(t.names));
+ const all=[],seen=new Set();tabs.forEach(t=>per[t.id].forEach(n=>{if(!seen.has(n.link)){seen.add(n.link);all.push(n)}}));all.sort((a,b)=>b.score-a.score);
+ if(rt.tab!=="all"&&!per[rt.tab])rt.tab="all";
+ const list=rt.tab==="all"?all:per[rt.tab];
+ const chips=`<div class="bar hs"><button class="chip${rt.tab==="all"?" on":""}" onclick="rtTab('all')">All stream (${all.length})</button>${tabs.map(t=>`<button class="chip${rt.tab===t.id?" on":""}" data-t="${esc(t.id)}" onclick="rtTab(this.dataset.t)">${esc(t.label)} (${per[t.id].length})</button>`).join("")}</div>`;
+ return `<h2 class="sec">Route news</h2><p class="meta">Only travel-operational headlines (strikes, airspace, entry rules, severe weather) for the countries on this route.</p>${chips}`+
+  (list.length?`<div class="grid">${list.slice(0,18).map(card).join("")}</div>`:"<p class='meta'>No travel disruption headlines for this right now. That is good news, or none of your feeds covers it.</p>")}
 // ---- phone navigation: a bottom bar with 4 pinned sections plus a "More" sheet with everything else
 const TI={Latest:"📰",Globe:"🌍",Economics:"📈",Sports:"⚽",Technology:"💻",Science:"🔬",Health:"❤️",Culture:"🎭",Arts:"🎨",History:"🏛️",Local:"📍",Weather:"⛅"};
 let pins=[...new Set((ld("wn_pins",null)||[]).filter(v=>NAV.includes(v)&&v!=="Latest"))];pins=["Latest",...pins].slice(0,4);if(pins.length<2)pins=["Latest","Sports","Economics","Globe"];
@@ -2529,28 +3188,67 @@ function swpEnd(p){if(!swp)return;const s=swp;swp=null;if(s.mode!==1)return;cons
  S.addEventListener("touchend",e=>{const p=e.changedTouches[0];if(!p)return;if(dndEnd(e,p)){swp=null;return}swpEnd(p)},{passive:false});
  S.addEventListener("touchcancel",()=>{if(dnd){clearTimeout(dnd.timer);if(dnd.ghost)dnd.ghost.remove();dnd.src.classList.remove("lift");dnd=null;clearOver()}if(swp&&swp.mode===1)swp.box.style.transform="";swp=null},{passive:true});
 })();
-// ---- language picker: our own clean button; Google Translate still does the work, but its own box is hidden
-const LANGS=[["en","English (original)"],["de","Deutsch"],["it","Italiano"],["fr","Français"],["es","Español"],["pt","Português"],["nl","Nederlands"],["pl","Polski"],["tr","Türkçe"],["ru","Русский"],["uk","Українська"],["ar","العربية"],["zh-CN","中文"],["ja","日本語"],["ko","한국어"],["hi","हिन्दी"]];
-const cookieLang=()=>{const m=document.cookie.match(/googtrans=\/[^\/;]*\/([^;]+)/);const c=m?decodeURIComponent(m[1]):"en";return LANGS.some(l=>l[0]===c)?c:"en"};
-let curLang=cookieLang();
-const langShort=c=>c==="en"?"EN":c.split("-")[0].toUpperCase();
-function updateLangBtn(){const b=document.getElementById("langbtn");if(b){b.textContent="🌐 "+langShort(curLang);b.classList.toggle("on",curLang!=="en")}}
+// ---- language & translation. "Original" leaves every article as published. Choosing a language translates the page (Google Translate,
+//      hidden behind our own button) AND the foreign-language articles themselves (titles, summaries, popup text) through our server.
+const LANGS=[["orig","Original (no translation)"],["en","English"],["de","Deutsch"],["it","Italiano"],["fr","Français"],["es","Español"],["pt","Português"],["nl","Nederlands"],["pl","Polski"],["tr","Türkçe"],["ru","Русский"],["uk","Українська"],["ar","العربية"],["zh-CN","中文"],["ja","日本語"],["ko","한국어"],["hi","हिन्दी"]];
+let trLang=ld("wn_tr","");if(trLang&&!LANGS.some(l=>l[0]===trLang))trLang="";
+let curLang=trLang||"orig";
+const trCache={};let trBusy=false,trWarned=false;
+const langShort=c=>c==="orig"?"Original":c==="en"?"EN":c.split("-")[0].toUpperCase();
+const clearGoogleCookie=()=>{const gone="=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";document.cookie="googtrans"+gone;try{document.cookie="googtrans"+gone+";domain="+location.hostname}catch(e){}};
+// Google's page translator is only switched on for languages other than English / original (English needs no page translation)
+if(trLang&&trLang!=="en")document.cookie="googtrans=/en/"+trLang+";path=/";else clearGoogleCookie();
+function updateLangBtn(){const b=document.getElementById("langbtn");if(b){b.textContent=curLang==="orig"?"🌐":"🌐 "+langShort(curLang);b.classList.toggle("on",curLang!=="orig")}}
 function openLang(){document.getElementById("lang-list").innerHTML=LANGS.map(l=>`<button class="lrow ${l[0]===curLang?"on":""}" data-a="lang" data-l="${l[0]}"><span>${l[1]}</span><span>${l[0]===curLang?"✓":""}</span></button>`).join("");document.getElementById("lang").classList.add("show")}
 function closeLang(){document.getElementById("lang").classList.remove("show")}
+// ask the server to translate a list of texts; results are remembered here (trCache) and on the server
+async function trFetch(texts,to){const need=[...new Set(texts.map(t=>(t||"").trim()).filter(t=>t&&trCache[to+"|"+t]===undefined))];
+ for(let i=0;i<need.length;i+=40){const part=need.slice(i,i+40);
+  try{const r=await fetch("/api/translate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({to,texts:part})});const d=await r.json();
+   (d.out||[]).forEach((o,k)=>{if(o)trCache[to+"|"+part[k]]=o})}
+  catch(e){if(!trWarned){trWarned=true;toast("Translation is unavailable right now")}break}}}
+// show translated titles/summaries on the stories that are not already in the chosen language (and undo it when "Original" is chosen)
+function applyTr(list){list.forEach(n=>{
+ if(n.t0!==undefined){n.title=n.t0;n.summary=n.s0;delete n.t0;delete n.s0}
+ if(!trLang||(n.lang||"en")===trLang)return;
+ const t=trCache[trLang+"|"+(n.title||"").trim()],s=trCache[trLang+"|"+(n.summary||"").trim()];
+ if(t||s){n.t0=n.title;n.s0=n.summary;if(t)n.title=t;if(s)n.summary=s}})}
+async function translateNews(){if(!trLang||trBusy)return;trBusy=true;const lang=trLang;
+ try{const items=news.filter(n=>(n.lang||"en")!==lang).sort((a,b)=>b.score-a.score).slice(0,160),texts=[];
+  items.forEach(n=>{texts.push(n.title);if(n.summary)texts.push(n.summary)});
+  for(let i=0;i<texts.length;i+=40){if(trLang!==lang)break;await trFetch(texts.slice(i,i+40),lang);applyTr(news);render()}
+  applyTr(news)}
+ finally{trBusy=false}}
+// the popup text of one story
+async function trBody(link,text){const lang=trLang;if(!lang||!text)return;await trFetch([text],lang);const t=trCache[lang+"|"+text.trim()];
+ if(t&&readerLink===link&&trLang===lang){const a=document.getElementById("rdt"),c=document.getElementById("rdc");if(a)a.textContent=t;if(c)c.textContent="Machine translation ("+langShort(lang)+") of the excerpt the publisher shares. The original is on the publisher's page."}}
 function applyLang(code){closeLang();
- const translated=/translated-(ltr|rtl)/.test(document.documentElement.className);
- if(code==="en"){curLang="en";updateLangBtn();
-  if(translated||cookieLang()!=="en"){const gone="=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/";document.cookie="googtrans"+gone;try{document.cookie="googtrans"+gone+";domain="+location.hostname}catch(e){}location.reload()}return}
+ const translated=/translated-(ltr|rtl)/.test(document.documentElement.className),target=code==="orig"?"":code;
+ trLang=target;curLang=code;sv("wn_tr",target);updateLangBtn();
+ const after=()=>{applyTr(news);if(trLang)translateNews();render()};
+ if(!target||target==="en"){clearGoogleCookie();if(translated){location.reload();return}after();return}
  const sel=document.querySelector("select.goog-te-combo");
- if(sel){sel.value=code;sel.dispatchEvent(new Event("change"));curLang=code;updateLangBtn();return}
- if(!(window.google&&window.google.translate))return toast("Translation is not available right now");
- document.cookie="googtrans=/en/"+code+";path=/";curLang=code;updateLangBtn();location.reload()}
+ if(sel){sel.value=target;sel.dispatchEvent(new Event("change"));after();return}
+ if(!(window.google&&window.google.translate)){toast("Page translation is not available right now");after();return}
+ document.cookie="googtrans=/en/"+target+";path=/";location.reload()}
 updateLangBtn();
+// pull a sheet down to close it (by the handle, the title, or the list when it is at the top)
+function pullToClose(root,boxSel,topSel,close){let st=null;
+ root.addEventListener("touchstart",e=>{st=null;if(e.touches.length!==1||!e.target.closest||!e.target.closest(boxSel))return;const p=e.touches[0],box=root.querySelector(boxSel);
+  st={x0:p.clientX,y0:p.clientY,t0:Date.now(),mode:0,top:!!e.target.closest(topSel),atTop:box.scrollTop<=0,box}},{passive:true});
+ root.addEventListener("touchmove",e=>{if(!st)return;const p=e.touches[0];if(!p)return;const dx=p.clientX-st.x0,dy=p.clientY-st.y0;
+  if(st.mode===0){if(dy>10&&dy>Math.abs(dx)*1.2&&(st.top||st.atTop))st.mode=1;else if(Math.abs(dx)>10||dy<-10)st.mode=2}
+  if(st.mode===1){e.preventDefault();st.box.style.transition="none";st.box.style.transform="translate(-50%,"+Math.max(0,dy)+"px)"}},{passive:false});
+ root.addEventListener("touchend",e=>{if(!st)return;const s=st;st=null;if(s.mode!==1)return;const p=e.changedTouches[0],dy=p.clientY-s.y0,fast=Date.now()-s.t0<300&&dy>40;
+  s.box.style.transition="transform .2s ease-out";
+  if(dy>90||fast){s.box.style.transform="translate(-50%,100%)";setTimeout(()=>{close();s.box.style.transition=s.box.style.transform=""},200)}else s.box.style.transform=""},{passive:false});
+ root.addEventListener("touchcancel",()=>{if(st&&st.mode===1)st.box.style.transform="";st=null},{passive:true})}
+pullToClose(document.getElementById("lang"),".lang-box",".lang-top",closeLang);
 let feedSig="",lastR=0;
 function ingest(d,first){
  if(known.size===0)first=true;
  const fresh=first?[]:d.filter(n=>!known.has(n.link));
- d.forEach(n=>known.add(n.link));news=d;
+ d.forEach(n=>known.add(n.link));news=d;if(trLang){applyTr(news);translateNews()}
  document.getElementById("updated").textContent="Updated "+new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
  if(fresh.length)notifyNew(fresh);
  const sg=d.slice(0,90).map(n=>n.link+"|"+n.score+"|"+n.cover).join(",");
@@ -2573,16 +3271,16 @@ let popOpen=false,skipPop=false;
 function popPush(){if(!popOpen){popOpen=true;try{history.pushState({pop:1},"",location.href)}catch(e){}}}
 function closeReader(fromPop){document.getElementById("reader").classList.remove("show");
  if(popOpen){popOpen=false;if(!fromPop){try{if(history.state&&history.state.pop){skipPop=true;history.back()}}catch(e){}}}if(document.body)document.body.style.overflow="";if(window.speechSynthesis)speechSynthesis.cancel();clearInterval(matchTimer);matchTimer=null;mkey=""}
-function openReader(n){clearInterval(matchTimer);matchTimer=null;mkey="";const d=new Date(n.ts*1000),body=n.text||n.summary||"";
+function openReader(n){clearInterval(matchTimer);matchTimer=null;mkey="";const d=new Date(n.ts*1000),body=n.text||n.summary||"",wantTr=!!trLang&&(n.lang||"en")!==trLang;
  document.getElementById("reader").innerHTML=`<div class="rd" lang="${n.lang||"en"}"><button class="act" data-a="closereader" style="float:right">✕ Close</button>${kick(n)}<h2 class="rdh">${esc(n.title)}</h2>${readerMedia(n)}
  <div class="meta">${esc(n.source)} · ${d.toLocaleString([],{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"})} · <span class="t-${n.tone}">${n.tone}</span></div>
  <p class="rdt" id="rdt">${esc(body)||"The publisher did not include any text for this story."}</p>
  <p class="meta" id="rdc">Text from ${esc(n.source)}'s news feed. Publishers only share an excerpt, so this is not the full article.</p>${also(n)}${acts(n)}<div class="acts"><button class="act" data-a="tts" data-l="${encodeURIComponent(n.link)}">🔊 Listen</button></div>
  <p><a class="orig" href="${esc(n.link)}" target="_blank" rel="noopener">${n.video?"Watch the video at ":"Read the full article at "}${esc(n.source)} ↗</a></p></div>`;
  popPush();document.getElementById("reader").classList.add("show");if(document.body)document.body.style.overflow="hidden";
- const cur=(n.text||n.summary||"").length,cut=!n.text&&(n.summary||"").endsWith("…");readerLink=n.link;
+ const cur=(n.text||n.summary||"").length,cut=!n.text&&(n.summary||"").endsWith("…");readerLink=n.link;if(wantTr&&body&&(n.text||n.s0===undefined))trBody(n.link,body);
  const apply=t=>{if(readerLink!==n.link||!t||(!cut&&t.length<=cur+20)||t.length<60)return;const a=document.getElementById("rdt"),c=document.getElementById("rdc");
-  if(a)a.textContent=t;if(c)c.textContent="Preview text from "+n.source+"'s page (the description the publisher shows when a story is shared). This is not the full article."};
+  if(a)a.textContent=t;if(wantTr)trBody(n.link,t);if(c)c.textContent="Preview text from "+n.source+"'s page (the description the publisher shows when a story is shared). This is not the full article."};
  if(prevCache[n.link]!==undefined)apply(prevCache[n.link]);
  else if(cur<580)fetch("/api/preview?url="+encodeURIComponent(n.link)).then(r=>r.json()).then(d=>{prevCache[n.link]=d.text||"";apply(prevCache[n.link])}).catch(()=>{})}
 // swipe left on a popup (story or match) to close it; the phone's back gesture or button closes it too
@@ -2728,6 +3426,8 @@ class H(BaseHTTPRequestHandler):
             body, ctype = json.dumps(countries_api()).encode(), "application/json"
         elif self.path.startswith("/api/place"):
             body, ctype = json.dumps(place_api(self.path)).encode(), "application/json"
+        elif self.path.startswith("/api/route"):
+            body, ctype = json.dumps(route_api(self.path)).encode(), "application/json"
         elif self.path.startswith("/api/cryptonews"):
             body, ctype = json.dumps(crypto_news()).encode(), "application/json"
         elif self.path.startswith("/api/movers"):
@@ -2769,6 +3469,33 @@ class H(BaseHTTPRequestHandler):
             body, ctype = PAGE.encode(), "text/html; charset=utf-8"
         self.send_response(200)
         self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if not self.authorized():
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="The World Desk"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if not self.path.startswith("/api/translate"):
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            n = min(int(self.headers.get("Content-Length") or 0), 60000)
+            req = json.loads(self.rfile.read(n) or b"{}")
+            texts = [str(x)[:1500] for x in (req.get("texts") or [])][:60]
+            out = translate_batch(texts, str(req.get("to") or "en"))
+        except Exception as e:
+            print("translate failed:", e)
+            out = []
+        body = json.dumps({"out": out}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

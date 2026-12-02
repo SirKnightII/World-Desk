@@ -1693,9 +1693,13 @@ STATIC_ALIASES = {"US": "usa,america,united states of america,vereinigte staaten
                   "SK": "slowakei,slovacchia", "RO": "rumanien,romania", "BG": "bulgarien,bulgaria", "LT": "litauen,lituania", "LV": "lettland,lettonia", "EE": "estland,estonia"}
 
 
+# built-in populations in millions (about 2024): used whenever the live service has no number, so the Globe card always shows one
+POP_FALLBACK = {k: int(float(v) * 1e6) for k, v in (x.split(":") for x in "AFG:42.2,ALB:2.8,DZA:46.2,AND:0.08,AGO:36.7,ATG:0.1,ARG:46.0,ARM:3.0,AUS:26.6,AUT:9.1,AZE:10.3,BHS:0.4,BHR:1.5,BGD:173,BRB:0.28,BLR:9.1,BEL:11.8,BLZ:0.41,BEN:14.1,BTN:0.78,BOL:12.4,BIH:3.2,BWA:2.4,BRA:212,BRN:0.45,BGR:6.4,BFA:23.0,BDI:13.2,KHM:17.0,CMR:28.6,CAN:40.1,CPV:0.52,CAF:5.7,TCD:18.3,CHL:19.7,CHN:1411,COL:52.9,COM:0.85,CRI:5.2,HRV:3.9,CUB:11.1,CYP:1.3,CZE:10.9,COD:105,DNK:5.9,DJI:1.1,DMA:0.07,DOM:11.3,ECU:18.1,EGY:114,SLV:6.3,GNQ:1.7,ERI:3.6,EST:1.4,SWZ:1.2,ETH:128,FJI:0.93,FIN:5.6,FRA:68.4,GAB:2.4,GMB:2.7,GEO:3.7,DEU:84.5,GHA:34.1,GRC:10.4,GRD:0.12,GTM:18.1,GIN:14.2,GNB:2.2,GUY:0.83,HTI:11.7,HND:10.6,HUN:9.6,ISL:0.39,IND:1450,IDN:281,IRN:89.2,IRQ:46.0,IRL:5.3,ISR:9.8,ITA:58.9,CIV:29.4,JAM:2.8,JPN:123.8,JOR:11.3,KAZ:20.0,KEN:55.1,KIR:0.13,XKX:1.8,KWT:4.3,KGZ:7.2,LAO:7.6,LVA:1.9,LBN:5.4,LSO:2.3,LBR:5.4,LBY:7.4,LIE:0.04,LTU:2.9,LUX:0.66,MDG:31.2,MWI:21.1,MYS:34.3,MDV:0.52,MLI:23.3,MLT:0.54,MHL:0.04,MRT:4.9,MUS:1.26,MEX:130.9,FSM:0.11,MDA:2.4,MCO:0.04,MNG:3.5,MNE:0.62,MAR:37.8,MOZ:33.9,MMR:54.5,NAM:3.0,NRU:0.012,NPL:30.9,NLD:17.9,NZL:5.3,NIC:7.0,NER:27.2,NGA:223.8,PRK:26.2,MKD:1.8,NOR:5.5,OMN:4.6,PAK:245,PLW:0.018,PSE:5.5,PAN:4.5,PNG:10.3,PRY:6.9,PER:34.4,PHL:117.3,POL:36.6,PRT:10.4,QAT:2.7,COG:6.1,ROU:19.1,RUS:144.2,RWA:14.3,KNA:0.05,LCA:0.18,VCT:0.1,WSM:0.22,SMR:0.034,STP:0.23,SAU:36.9,SEN:17.8,SRB:6.6,SYC:0.12,SLE:8.6,SGP:6.0,SVK:5.4,SVN:2.1,SLB:0.74,SOM:18.1,ZAF:60.4,KOR:51.7,SSD:11.1,ESP:48.4,LKA:22.0,SDN:48.1,SUR:0.62,SWE:10.5,CHE:8.9,SYR:23.2,TWN:23.4,TJK:10.1,TZA:67.4,THA:71.8,TLS:1.4,TGO:9.0,TON:0.1,TTO:1.5,TUN:12.2,TUR:85.8,TKM:6.5,TUV:0.011,UGA:48.6,UKR:37.0,ARE:10.1,GBR:68.3,USA:340.1,URY:3.4,UZB:36.0,VUT:0.33,VAT:0.0008,VEN:28.8,VNM:100.3,YEM:34.4,ZMB:20.6,ZWE:16.3".split(","))}
+
+
 def _country(name, a2, a3, cap, cont, lat, lng, area, names, cap_ll=None, pop=0):
     n = {norm_name(x) for x in names if x} | {a2.lower(), a3.lower()}
-    return {"name": name, "cca2": a2, "cca3": a3, "capital": cap, "continent": cont, "lat": lat, "lng": lng, "area": area, "cap_ll": cap_ll, "pop": pop, "_n": n - {""}}
+    return {"name": name, "cca2": a2, "cca3": a3, "capital": cap, "continent": cont, "lat": lat, "lng": lng, "area": area, "cap_ll": cap_ll, "pop": pop or POP_FALLBACK.get(a3, 0), "_n": n - {""}}
 
 
 def static_countries():
@@ -1736,7 +1740,7 @@ def get_countries():
                 try:  # population comes from a second, tiny request (the first one is already at the service's 10-field limit)
                     pops = {x.get("cca3"): x.get("population") or 0 for x in om_get("https://restcountries.com/v3.1/all?fields=cca3,population", 20)}
                     for x in out:
-                        x["pop"] = pops.get(x["cca3"], 0)
+                        x["pop"] = pops.get(x["cca3"]) or x["pop"]
                 except Exception as e:
                     print("populations failed:", e)
                 c["data"], c["t"], c["live"] = out, time.time(), True
@@ -2215,7 +2219,7 @@ def finish_option(oid, title, tag, legs, solo):
         c["role"] = "destination" if c["name"] == last.get("country") else c["role"]
     zone = next((l["zone"] for l in legs if l.get("zone") and not l.get("detour")), None)
     return {"id": oid, "title": title, "tag": tag, "summary": describe(legs), "legs": legs, "mins": mins, "km": sum(l["km"] for l in legs),
-            "transfers": transfers, "countries": countries, "warning": ("Crosses " + zone + ", which many airlines avoid. Turn on Airspace Detours to see the way around.") if zone else "",
+            "transfers": transfers, "countries": countries, "warning": ("Crosses " + zone) if zone else "",
             "detour": any(l.get("detour") for l in legs)}
 
 
@@ -2559,9 +2563,10 @@ body{top:0!important;position:static!important}.goog-text-highlight{background:n
 .lrow{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0;border-top:1px solid var(--bd);background:none;color:var(--tx);padding:14px 4px;font:17px system-ui;cursor:pointer}.lrow.on{color:var(--ac);font-weight:700}
 #globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
 #gcard{margin-top:12px}#gcard .tbl th{width:34%}
-#rq{flex:1;min-width:0}.rtopt{border:1px solid var(--bd);background:var(--card);border-radius:12px;padding:10px 12px;margin:8px 0;cursor:pointer}.rtopt.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+#rq{flex:1;min-width:0}.rtopt{border:1px solid var(--bd);background:var(--card);border-radius:12px;padding:8px 12px;margin:6px 0;cursor:pointer}.rtopt.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
 .rtopt h3{margin:0 0 2px;font:700 16px Georgia,serif;display:flex;justify-content:space-between;gap:8px}.rtstat{font-size:13px;color:var(--mut)}.rtwarn{color:var(--neg);font-size:13px;margin-top:4px}
 .rtsum{background:var(--card);border-left:4px solid var(--ac);padding:10px 12px;margin:12px 0;font-size:15px;border-radius:0 8px 8px 0}.rtleg{border-top:1px solid var(--bd);padding:8px 0;font-size:14px}.rtleg a{margin-right:12px;display:inline-block;padding:3px 0}
+#globebox.rt #globe{height:min(40vh,340px)}#globebox.rt~#h-top{display:none}
 .tl{width:20px;height:20px;object-fit:contain;vertical-align:middle;margin:0 6px}.tlb,.rd img.tlb{width:64px;height:64px;max-height:none;object-fit:contain;margin:0 0 2px;display:block}
 .mh{display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;text-align:center;margin:10px 0 6px}.mt{display:flex;flex-direction:column;align-items:center;gap:4px}
 .mn{font-weight:700;font-size:15px;line-height:1.2}.msc{font:700 36px/1.1 Georgia,serif}.ms{font-size:13px;color:var(--mut)}
@@ -2991,8 +2996,8 @@ const worldMsg=t=>{const e=document.getElementById("gmsg");if(e)e.textContent=t|
 const loadScript=src=>new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=()=>no(new Error("could not load the globe library"));document.head.appendChild(s)});
 const a3Of=f=>{const p=(f&&f.properties)||{};return [p.ISO_A3_EH,p.ADM0_A3,p.ISO_A3,p.GU_A3,p.SU_A3].find(x=>x&&x!=="-99"&&world.byA3[x])};
 const isSel=f=>!!world.sel&&a3Of(f)===world.sel.cca3;
-function polyStyle(){const g=world.g;if(!g)return;
- g.polygonCapColor(f=>isSel(f)?"rgba(214,40,57,0.8)":"rgba(255,255,255,0.04)").polygonAltitude(f=>isSel(f)?0.035:0.006).polygonStrokeColor(f=>isSel(f)?"#ffffff":"rgba(255,255,255,0.35)")}
+function polyStyle(){const g=world.g;if(!g)return;const R=rtA3(),inR=f=>R.size>0&&R.has(a3Of(f));
+ g.polygonCapColor(f=>isSel(f)?"rgba(214,40,57,0.8)":inR(f)?"rgba(94,200,255,0.35)":"rgba(255,255,255,0.04)").polygonAltitude(f=>isSel(f)?0.035:inR(f)?0.015:0.006).polygonStrokeColor(f=>isSel(f)?"#ffffff":inR(f)?"#9fe0ff":"rgba(255,255,255,0.35)")}
 function sizeGlobe(){const el=document.getElementById("globe");if(world.g&&el&&el.clientWidth)world.g.width(el.clientWidth).height(el.clientHeight)}
 async function worldOpen(){
  if(world.g){world.g.resumeAnimation();sizeGlobe();return}
@@ -3022,9 +3027,9 @@ function showPlace(r){const box=document.getElementById("gcard");
  if(!r||r.error){box.innerHTML=`<p class="meta">${esc(r&&r.error||"Nothing found")}</p>`;return}
  const c=r.country||{},ll=(a,b)=>Number(a).toFixed(4)+", "+Number(b).toFixed(4),city=r.kind==="city"?r.city:null;
  world.sel=c.cca3?c:null;world.place=city;
- const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Population",c.pop?fmtPop(c.pop):""],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Population",c.pop?fmtPop(c.pop):""],["Lat / Lng",ll(c.lat,c.lng)]];
+ const rows=city?[["City",city.name],["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Country population",c.pop?fmtPop(c.pop):""],["Lat / Lng",ll(city.lat,city.lng)]]:[["Country",c.name],["Continent",c.continent],["Capital",c.capital],["Population",c.pop?fmtPop(c.pop):""],["Lat / Lng",ll(c.lat,c.lng)]];
  box.innerHTML=`${flagHtml(c)}<table class="tbl notranslate">${rows.filter(x=>x[1]||x[0]==="Capital").map(x=>`<tr><th>${x[0]}</th><td>${esc(x[1]||"—")}</td></tr>`).join("")}</table><p class="meta">Places: © OpenStreetMap contributors (Nominatim) · Countries: REST Countries</p>`;
- if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:fold(r.cap.name),color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:fold(city.name),color:"#ffd000"});{const mm=m.concat(rtPts());world.g.pointsData(mm).labelsData(mm)}
+ if(world.g){polyStyle();const m=[];if(r.cap&&r.cap.lat!=null)m.push({lat:r.cap.lat,lng:r.cap.lng,name:fold(r.cap.name),color:"#7fd4ff"});if(city)m.push({lat:city.lat,lng:city.lng,name:fold(city.name),color:"#ffd000"});{const mm=m.concat(rtPts());world.g.pointsData(mm).labelsData(mm.filter(p=>!p.nolabel))}
   if(city)world.g.pointOfView({lat:city.lat,lng:city.lng,altitude:0.5},1600);else world.g.pointOfView({lat:c.lat,lng:c.lng,altitude:altFor(c.area)},1600)}
  if(rt.mode==="route"&&c.name){rt.tab=c.name;rt.focusC=c}
  render()}
@@ -3044,22 +3049,25 @@ const rxEsc=s=>s.replace(/[.*+?^${}()|[\]\\]/g,"\\$&");
 const OPS_RX=/strike|walkout|industrial action|stoppage|sciopero|scioperi|streik|ausstand|gr[eè]ve|huelga|greve|airspace|no-fly|notam|flights? (?:cancel|suspend|ban|halt|disrupt|delay)|cancel+ed flights|airport|airline|air traffic|\brail(?:way|ways)?\b|\btrains? (?:cancel|suspend|disrupt|delay|halt)|ferrovi|\bbahn\b|\btreni\b|\bvisa\b|entry (?:ban|rule|requirement|restriction)|border (?:clos|control|crossing|check)|schengen|etias|passport control|ground stop|runway|hurricane|typhoon|cyclone|blizzard|flood|volcano|ash cloud|bus drivers?|\bferr(?:y|ies)\b|port clos|brenner|autobahn|motorway clos/i;
 const OPS_NO=/top \d+|best (?:hotels?|places|beaches|restaurants|cities)|things to do|travel guide|bucket list|where to stay|honeymoon|hotel review|instagram|influencer|celebrity/i;
 const rtMsg=t=>worldMsg(t);
+const rtA3=()=>{const s=new Set();if(rt.mode==="route"&&rt.cur){const o=rt.cur.options[rt.sel];if(o)o.countries.forEach(c=>{const x=world.countries.find(k=>k.cca2===c.cca2);if(x)s.add(x.cca3)})}return s};
 function rtList(){const o=rt.cur&&rt.cur.options[rt.sel];return o?o.countries:[]}
-function rtPts(){if(rt.mode!=="route"||!rt.cur)return [];const o=rt.cur.options[rt.sel];if(!o)return [];const m=[],seen=new Set(),add=(p,name,color)=>{const k=p.lat+","+p.lng;if(seen.has(k))return;seen.add(k);m.push({lat:p.lat,lng:p.lng,name:fold(name),color})};
- const st=rt.cur.stops;st.forEach((s,i)=>add(s,s.name,i===0?"#7dff9a":i===st.length-1?"#ff6b6b":"#ffd000"));
- o.legs.forEach(l=>{[l.from,l.to].forEach(p=>{if(p.code)add(p,p.code,"#d0d0d0")});(l.via||[]).forEach(v=>add(v,v.name.replace(" corridor",""),"#ff9f5a"))});return m}
+function rtPts(){if(rt.mode!=="route"||!rt.cur)return [];const o=rt.cur.options[rt.sel];if(!o)return [];const m=[],seen=new Set(),add=(p,name,color,x)=>{const k=p.lat+","+p.lng;if(seen.has(k))return;seen.add(k);m.push(Object.assign({lat:p.lat,lng:p.lng,name:fold(name),color},x))};
+ const st=rt.cur.stops;st.forEach((s,i)=>add(s,s.name,i===0?"#7dff9a":i===st.length-1?"#ff6b6b":"#ffd000",{alt:0.02,r:0.3,sz:0.95,dot:0.3}));
+ o.legs.forEach(l=>{[l.from,l.to].forEach(p=>{if(p.code)add(p,p.code,"#d0d0d0",{alt:0.012,r:0.2,nolabel:true})});(l.via||[]).forEach(v=>add(v,v.name,"#ff9f5a",{alt:0.01,r:0.2,nolabel:true}))});return m}
 function gMode(m){rt.mode=m;const d=(id,on)=>{const e=document.getElementById(id);if(e)e.style.display=on?"":"none"};
  d("gsearch",m==="search");d("gcard",m==="search");d("rtbar",m==="route");d("rtpanel",m==="route");
  document.querySelectorAll("[data-gm]").forEach(b=>b.classList.toggle("on",b.dataset.gm===m));
- rtMsg("");
- if(m==="route"){rtPanel();if(rt.cur&&world.g)rtDraw(false)}else rtClear();
+ rtMsg("");const gb=document.getElementById("globebox");if(gb)gb.classList.toggle("rt",m==="route");
+ if(m==="route"){world.sel=null;world.place=null;document.getElementById("gcard").innerHTML="";rtPanel();if(world.g){polyStyle();sizeGlobe();if(rt.cur)rtDraw(false);else world.g.pointsData([]).labelsData([])}}
+ else{rtClear();if(world.g){polyStyle();sizeGlobe()}}
  render()}
 function rtClear(){const g=world.g;if(!g||!rt.inited)return;g.arcsData([]).pathsData([]).htmlElementsData([]);if(world.sel||world.place)return;g.pointsData([]).labelsData([])}
 function rtInit(g){if(rt.inited)return;rt.inited=true;
- g.arcStartLat("sLat").arcStartLng("sLng").arcEndLat("eLat").arcEndLng("eLng").arcColor(d=>d.color).arcStroke(0.45).arcDashLength(0.45).arcDashGap(0.22).arcDashAnimateTime(0)
+ g.arcStartLat("sLat").arcStartLng("sLng").arcEndLat("eLat").arcEndLng("eLng").arcColor(d=>d.color).arcStroke(0.4).arcDashLength(0.1).arcDashGap(0.05).arcDashAnimateTime(0)
   .arcAltitude(d=>d.air?null:0.012).arcAltitudeAutoScale(0.32)
   .pathPoints("pts").pathPointLat(p=>p[0]).pathPointLng(p=>p[1]).pathPointAlt(0.006).pathColor(d=>d.color).pathStroke(1.1).pathDashLength(0.03).pathDashGap(0.012).pathDashAnimateTime(0)
-  .htmlLat("lat").htmlLng("lng").htmlElement(d=>{const el=document.createElement("div");el.style.cssText="font-size:24px;line-height:1;pointer-events:none;transform:translate(-50%,-50%);filter:drop-shadow(0 0 4px #000)";el.textContent=d.e;d.el=el;return el})}
+  .htmlLat("lat").htmlLng("lng").htmlElement(d=>{const el=document.createElement("div");el.style.cssText="font-size:24px;line-height:1;pointer-events:none;transform:translate(-50%,-50%);filter:drop-shadow(0 0 4px #000)";el.textContent=d.e;d.el=el;return el});
+ g.pointAltitude(d=>d.alt==null?0.15:d.alt).pointRadius(d=>d.r||0.4).labelSize(d=>d.sz||1.3).labelDotRadius(d=>d.dot||0.45)}
 const waitGlobe=async()=>{for(let i=0;i<60&&!world.g;i++){if(!world.loading)worldOpen();await new Promise(r=>setTimeout(r,250))}return world.g};
 const toXYZ=(la,lo)=>{const a=la*Math.PI/180,b=lo*Math.PI/180;return [Math.cos(a)*Math.cos(b),Math.cos(a)*Math.sin(b),Math.sin(a)]};
 function slerp(a,b,n){const A=toXYZ(a[0],a[1]),B=toXYZ(b[0],b[1]);const dot=Math.max(-1,Math.min(1,A[0]*B[0]+A[1]*B[1]+A[2]*B[2])),w=Math.acos(dot),out=[];
@@ -3079,7 +3087,7 @@ async function rtDraw(animate){const g=world.g,o=rt.cur&&rt.cur.options[rt.sel];
  o.legs.forEach(l=>{if(l.mode==="air"){const p=l.path;for(let i=0;i<p.length-1;i++)arcs.push({sLat:p[i][0],sLng:p[i][1],eLat:p[i+1][0],eLng:p[i+1][1],color:MODE_C.air,air:true})}
   else if(l.pts)paths.push({pts:l.pts,color:MODE_C[l.mode]});else arcs.push({sLat:l.from.lat,sLng:l.from.lng,eLat:l.to.lat,eLng:l.to.lng,color:MODE_C[l.mode],air:false})});
  const pts=rtPts().concat(world.place?[{lat:world.place.lat,lng:world.place.lng,name:fold(world.place.name),color:"#ffd000"}]:[]);
- g.pointsData(pts).labelsData(pts);rtFly(o);
+ g.pointsData(pts).labelsData(pts.filter(p=>!p.nolabel));polyStyle();rtFly(o);
  const settle=()=>{if(my!==rt.tick)return;g.htmlElementsData([]).arcsTransitionDuration(animate?700:0).arcsData(arcs).pathsData(paths)};
  if(!animate){g.arcsData([]).pathsData([]);settle();rtSnap(o,my);return}
  g.arcsData([]).pathsData([]);const tr=rtTrack(o),m={lat:tr[0].lat,lng:tr[0].lng,e:MODE_E[tr[0].mode],el:null},t0=performance.now(),D=2500;
@@ -3111,9 +3119,9 @@ function rtPick(i){rt.sel=i;rt.tab="all";rt.focusC=null;rtPanel();render();rtDra
 function rtGo(i){rtPlan(rt.recent[i],true)}
 function rtTab(t){rt.tab=t;render()}
 function rtPanel(){const box=document.getElementById("rtpanel"),bar=document.getElementById("rtctl");if(!box)return;
- if(bar)bar.innerHTML=`<button class="chip${rt.solo?" on":""}" onclick="rtToggle('solo')">🚗 Solo Mode (No Cars): ${rt.solo?"on":"off"}</button><button class="chip${rt.avoid?" on":""}" onclick="rtToggle('avoid')">⚠️ Airspace Detours: ${rt.avoid?"on":"off"}</button>`+rt.recent.map((q,i)=>`<button class="chip" onclick="rtGo(${i})">${esc(q)}</button>`).join("");
+ if(bar)bar.innerHTML=`<button class="chip${rt.solo?" on":""}" onclick="rtToggle('solo')">🚗 Solo (no cars)</button><button class="chip${rt.avoid?" on":""}" onclick="rtToggle('avoid')">⚠️ Airspace Detours</button>`+(rt.cur?[]:rt.recent).map((q,i)=>`<button class="chip" onclick="rtGo(${i})">${esc(q)}</button>`).join("");
  const r=rt.cur;if(!r){box.innerHTML="<p class='meta'>Type a start and a destination, for example “Innsbruck to India” or “Rome -> Vienna -> Tokyo”.</p>";return}
- const cards=r.options.map((o,i)=>`<div class="rtopt${i===rt.sel?" on":""}" onclick="rtPick(${i})"><h3><span>${esc(o.title)}</span><span>${fmtDur(o.mins)}</span></h3><div class="rtstat">${esc(o.tag)} · ${o.legs.map(l=>MODE_E[l.mode]).join(" ")} · ${o.km.toLocaleString()} km · ${o.transfers} change${o.transfers===1?"":"s"}</div>${o.warning?`<div class="rtwarn">⚠️ ${esc(o.warning)}</div>`:""}</div>`).join("");
+ const cards=r.options.map((o,i)=>`<div class="rtopt${i===rt.sel?" on":""}" onclick="rtPick(${i})"><h3><span>${esc(o.title)}</span><span>${fmtDur(o.mins)}</span></h3><div class="rtstat">${i===rt.sel?esc(o.tag)+" · ":""}${o.legs.map(l=>MODE_E[l.mode]).join(" ")} · ${o.km.toLocaleString()} km · ${o.transfers} change${o.transfers===1?"":"s"}</div>${o.warning?`<div class="rtwarn">⚠️ ${esc(o.warning)}</div>`:""}</div>`).join("");
  const o=r.options[rt.sel],legs=o.legs.map(l=>`<div class="rtleg"><b>${MODE_E[l.mode]} ${esc(l.from.name)} → ${esc(l.to.name)}</b><div class="rtstat">${fmtDur(l.mins)} · ${l.km.toLocaleString()} km${l.detour?" · bent around the conflict zone":""}</div><div>${(l.links||[]).map(k=>`<a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.label)} ↗</a>`).join("")}</div></div>`).join("");
  box.innerHTML=`${cards}<div class="rtsum notranslate"><b>In plain English</b><br>${esc(o.summary)}</div>${legs}<p class="meta">Travel times are estimates (travel to the airport, 2 h before a flight, 2 h to change planes). No live prices and no live schedules: always check the official site. Flight corridors around conflict zones are indicative.</p>`}
 function rtNews(){const o=rt.cur&&rt.cur.options[rt.sel];

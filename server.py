@@ -2172,6 +2172,10 @@ def add_links(leg, solo):
     if m == "air":
         o, d = a.get("code"), b.get("code")
         links.append({"label": "Google Flights", "url": "https://www.google.com/travel/flights?q=" + quote("Flights from %s to %s" % (o or a["name"], d or b["name"]))})
+        if o and d:
+            links.append({"label": "Skyscanner", "url": "https://www.skyscanner.net/transport/flights/%s/%s/" % (o.lower(), d.lower())})
+            links.append({"label": "Kayak", "url": "https://www.kayak.com/flights/%s-%s" % (o, d)})
+            links.append({"label": "Momondo", "url": "https://www.momondo.com/flight-search/%s-%s" % (o, d)})
         for code in (o, d):
             if code in AIRLINE_SITE and AIRLINE_SITE[code][0] not in [x["label"] for x in links]:
                 links.append({"label": AIRLINE_SITE[code][0], "url": AIRLINE_SITE[code][1]})
@@ -2180,9 +2184,11 @@ def add_links(leg, solo):
             if cc in RAIL_SITE and RAIL_SITE[cc][0] not in [x["label"] for x in links]:
                 links.append({"label": RAIL_SITE[cc][0], "url": RAIL_SITE[cc][1]})
         links.append({"label": "Trainline", "url": "https://www.thetrainline.com"})
+        links.append({"label": "Omio", "url": "https://www.omio.com"})
     elif m == "bus":
         links.append({"label": "FlixBus", "url": "https://global.flixbus.com"})
         links.append({"label": "RegioJet", "url": "https://www.regiojet.com"})
+        links.append({"label": "Omio", "url": "https://www.omio.com"})
     elif m == "car":
         links.append({"label": "Google Maps", "url": "https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=%s&destination=%s" % (quote(a["name"]), quote(b["name"]))})
     if m in ("rail", "bus"):
@@ -2279,16 +2285,65 @@ def split_route(q):
     return [p.strip(" ,") for p in parts if p.strip(" ,")][:6]
 
 
+COORD_RX = re.compile(r"^\s*(-?\d{1,3}(?:\.\d+)?)\s*[,;/ ]\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
+
+
+def nominatim_reverse(lat, lng):
+    """What is at these coordinates? Same 1 request per second rule and cache as the place search."""
+    k = "rev:%.2f,%.2f" % (lat, lng)
+    c = nom_cache.get(k)
+    if c and time.time() - c[0] < 30 * 86400:
+        return c[1]
+    with nom_lock:
+        wait = 1.1 - (time.time() - nom_last[0])
+        if wait > 0:
+            time.sleep(wait)
+        nom_last[0] = time.time()
+        req = Request("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&accept-language=en&lat=%s&lon=%s" % (lat, lng),
+                      headers={"User-Agent": "WorldDesk/1.0 (personal news reader)"})
+        d = json.loads(urlopen(req, timeout=8).read())
+    if len(nom_cache) > 2000:
+        nom_cache.clear()
+    nom_cache[k] = (time.time(), d)
+    return d
+
+
+def stop_from_coords(lat, lng):
+    """A start or destination given as coordinates: find the nearest place name and which country it is in."""
+    cs = get_countries()
+    name, host = "%.3f, %.3f" % (lat, lng), None
+    try:
+        d = nominatim_reverse(lat, lng) or {}
+        addr = d.get("address") or {}
+        host = next((c for c in cs if c["cca2"] == (addr.get("country_code") or "").upper()), None)
+        nm = addr.get("city") or addr.get("town") or addr.get("village") or addr.get("municipality") or addr.get("county") or d.get("name")
+        if nm:
+            name = nm
+    except Exception as e:
+        print("reverse lookup failed:", e)
+    if not host:  # no answer: take the country whose middle is nearest
+        host = min(cs, key=lambda c: hav(lat, lng, c["lat"], c["lng"]))
+    return {"name": name, "lat": lat, "lng": lng, "country": host["name"], "cca2": host["cca2"], "cca3": host["cca3"], "continent": host["continent"]}
+
+
 def route_api(path):
     qs = parse_qs(urlparse(path).query)
     q = qs.get("q", [""])[0].strip()[:200]
     solo = qs.get("solo", ["0"])[0] == "1"
     avoid = qs.get("avoid", ["0"])[0] == "1"
-    names = split_route(q)
+    raw = qs.get("stops", [""])[0]
+    names = [n.strip()[:80] for n in raw.split("|") if n.strip()][:6] if raw else split_route(q)
     if len(names) < 2:
-        return {"error": "Type a start and a destination, like \u201cInnsbruck to India\u201d or \u201cRome -> Vienna -> Tokyo\u201d"}
+        return {"error": "Fill in a start and a destination"}
     stops = []
     for n in names:
+        cm = COORD_RX.match(n)
+        if cm:
+            la, lo = float(cm.group(1)), float(cm.group(2))
+            if abs(la) > 90 or abs(lo) > 180:
+                return {"error": "\u201c%s\u201d are not valid coordinates (latitude first, then longitude)" % n}
+            stops.append(stop_from_coords(la, lo))
+            continue
         r = place_api("/x?q=" + quote(n))
         if not r or r.get("error"):
             return {"error": "Could not find \u201c%s\u201d" % n}
@@ -2563,7 +2618,7 @@ body{top:0!important;position:static!important}.goog-text-highlight{background:n
 .lrow{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:left;border:0;border-top:1px solid var(--bd);background:none;color:var(--tx);padding:14px 4px;font:17px system-ui;cursor:pointer}.lrow.on{color:var(--ac);font-weight:700}
 #globebox{display:none;margin:4px 0 22px}#globe{width:100%;height:min(60vh,520px);background:radial-gradient(circle at 50% 40%,#16233b,#070b14);border-radius:12px;overflow:hidden;touch-action:none}
 #gcard{margin-top:12px}#gcard .tbl th{width:34%}
-#rq{flex:1;min-width:0}.rtopt{border:1px solid var(--bd);background:var(--card);border-radius:12px;padding:8px 12px;margin:6px 0;cursor:pointer}.rtopt.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
+.rin{flex:1;min-width:0}.rtleg b{cursor:pointer}.rtopt{border:1px solid var(--bd);background:var(--card);border-radius:12px;padding:8px 12px;margin:6px 0;cursor:pointer}.rtopt.on{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac)}
 .rtopt h3{margin:0 0 2px;font:700 16px Georgia,serif;display:flex;justify-content:space-between;gap:8px}.rtstat{font-size:13px;color:var(--mut)}.rtwarn{color:var(--neg);font-size:13px;margin-top:4px}
 .rtsum{background:var(--card);border-left:4px solid var(--ac);padding:10px 12px;margin:12px 0;font-size:15px;border-radius:0 8px 8px 0}.rtleg{border-top:1px solid var(--bd);padding:8px 0;font-size:14px}.rtleg a{margin-right:12px;display:inline-block;padding:3px 0}
 #globebox.rt #globe{height:min(40vh,340px)}#globebox.rt~#h-top{display:none}
@@ -2626,7 +2681,7 @@ body{top:0!important;position:static!important}.goog-text-highlight{background:n
  <div id="livebar" class="notranslate"></div>
  <div id="globebox"><div class="bar"><button class="chip on" data-gm="search" onclick="gMode('search')">🔎 Search</button><button class="chip" data-gm="route" onclick="gMode('route')">🧭 Route Explorer</button></div>
  <div id="gsearch"><div class="bar"><input id="gq" class="kwin" placeholder="Search a country or city…" onkeydown="if(event.key==='Enter')worldSearch()"><button class="chip" onclick="worldSearch()">Search</button></div></div>
- <div id="rtbar" style="display:none"><div class="bar"><input id="rq" class="kwin" placeholder="Innsbruck to India · Rome -> Vienna -> Tokyo" onkeydown="if(event.key==='Enter')rtPlan()"><button class="chip" onclick="rtPlan()">Plan</button></div><div class="bar hs" id="rtctl"></div></div>
+ <div id="rtbar" style="display:none"><div id="rtin"></div><div class="bar hs" id="rtctl"></div></div>
  <p class="meta" id="gmsg"></p><div id="globe"></div><div id="gcard"></div><div id="rtpanel" class="notranslate" style="display:none"></div></div>
  <h1 id="h-top" class="page-title">Latest</h1><div id="top"></div>
  <h2 id="h-rest" class="sec"></h2><div id="rest"></div>
@@ -3041,7 +3096,7 @@ function worldNewsList(){const c=world.sel;if(!c)return [];
  const rx=new RegExp("(^|[^A-Za-z])(?:"+names.join("|")+")($|[^A-Za-z])");
  return news.filter(n=>rx.test(n.title)).sort((a,b)=>b.score-a.score)}
 // ---- Globe tab: Route Explorer (plan a trip, see it on the globe, read only the travel-operational news for the countries on the way)
-const rt={mode:"search",cur:null,sel:0,solo:!!ld("wn_rsolo",false),avoid:!!ld("wn_ravoid",false),busy:false,tab:"all",focusC:null,q:"",recent:ld("wn_rroutes",[]),inited:false,tick:0};
+const rt={mode:"search",cur:null,sel:0,solo:!!ld("wn_rsolo",false),avoid:!!ld("wn_ravoid",false),busy:false,tab:"all",focusC:null,q:"",fields:["",""],inited:false,tick:0};
 const MODE_E={air:"✈️",rail:"🚆",bus:"🚌",car:"🚗"},MODE_C={air:"#ffd000",rail:"#5ec8ff",bus:"#7dff9a",car:"#ff9f5a"};
 const flagE=cc=>cc&&cc.length===2?String.fromCodePoint(...[...cc.toUpperCase()].map(c=>127397+c.charCodeAt(0))):"";
 const fmtDur=m=>Math.floor(m/60)+"h "+String(m%60).padStart(2,"0")+"m";
@@ -3057,7 +3112,7 @@ function rtPts(){if(rt.mode!=="route"||!rt.cur)return [];const o=rt.cur.options[
 function gMode(m){rt.mode=m;const d=(id,on)=>{const e=document.getElementById(id);if(e)e.style.display=on?"":"none"};
  d("gsearch",m==="search");d("gcard",m==="search");d("rtbar",m==="route");d("rtpanel",m==="route");
  document.querySelectorAll("[data-gm]").forEach(b=>b.classList.toggle("on",b.dataset.gm===m));
- rtMsg("");const gb=document.getElementById("globebox");if(gb)gb.classList.toggle("rt",m==="route");
+ rtMsg("");rtForm();const gb=document.getElementById("globebox");if(gb)gb.classList.toggle("rt",m==="route");
  if(m==="route"){world.sel=null;world.place=null;document.getElementById("gcard").innerHTML="";rtPanel();if(world.g){polyStyle();sizeGlobe();if(rt.cur)rtDraw(false);else world.g.pointsData([]).labelsData([])}}
  else{rtClear();if(world.g){polyStyle();sizeGlobe()}}
  render()}
@@ -3077,53 +3132,59 @@ function rtFly(o){const st=o.legs.map(l=>l.from).concat([o.legs[o.legs.length-1]
  const la=Math.atan2(v[2],Math.hypot(v[0],v[1]))*180/Math.PI,lo=Math.atan2(v[1],v[0])*180/Math.PI;
  st.forEach(p=>{const a=toXYZ(la,lo),b=toXYZ(p.lat,p.lng);far=Math.max(far,Math.acos(Math.max(-1,Math.min(1,a[0]*b[0]+a[1]*b[1]+a[2]*b[2])))*6371)});
  world.g.pointOfView({lat:la,lng:lo,altitude:Math.min(2.8,Math.max(0.8,far/5500*2.2))},1400)}
-// every point the vehicle passes, with the mode of that part of the trip
-function rtTrack(o){const pts=[];o.legs.forEach(l=>{let seg;
-  if(l.mode==="air"){seg=[];const p=l.path;for(let i=0;i<p.length-1;i++){const s=slerp(p[i],p[i+1],28);seg=seg.concat(i?s.slice(1):s)}}
-  else if(l.pts)seg=l.pts;else seg=slerp([l.from.lat,l.from.lng],[l.to.lat,l.to.lng],16);
-  seg.forEach(q=>pts.push({lat:q[0],lng:q[1],mode:l.mode}))});return pts}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const legMid=l=>{const a=toXYZ(l.from.lat,l.from.lng),b=toXYZ(l.to.lat,l.to.lng),v=[a[0]+b[0],a[1]+b[1],a[2]+b[2]];return [Math.atan2(v[2],Math.hypot(v[0],v[1]))*180/Math.PI,Math.atan2(v[1],v[0])*180/Math.PI]};
+const legAlt=l=>Math.min(2.8,Math.max(l.mode==="air"?0.9:0.16,l.km/3500*1.6+0.12));
+const legShapes=l=>{const arcs=[],paths=[];if(l.mode==="air"){const p=l.path;for(let i=0;i<p.length-1;i++)arcs.push({sLat:p[i][0],sLng:p[i][1],eLat:p[i+1][0],eLng:p[i+1][1],color:MODE_C.air,air:true})}
+ else if(l.pts)paths.push({pts:l.pts,color:MODE_C[l.mode]});else arcs.push({sLat:l.from.lat,sLng:l.from.lng,eLat:l.to.lat,eLng:l.to.lng,color:MODE_C[l.mode],air:false});return {arcs,paths}};
+const allShapes=o=>{const A=[],P=[];o.legs.forEach(l=>{const s=legShapes(l);A.push(...s.arcs);P.push(...s.paths)});return {arcs:A,paths:P}};
+function rtZoomLeg(i){const o=rt.cur&&rt.cur.options[rt.sel];if(!o||!world.g)return;const l=o.legs[i],m=legMid(l);const e=document.getElementById("globe");if(e)e.scrollIntoView({behavior:"smooth",block:"center"});world.g.pointOfView({lat:m[0],lng:m[1],altitude:legAlt(l)},1000)}
+function rtWhole(){const o=rt.cur&&rt.cur.options[rt.sel];if(o&&world.g){const e=document.getElementById("globe");if(e)e.scrollIntoView({behavior:"smooth",block:"center"});rtFly(o)}}
+// a short camera tour: zoom in on each leg (close for trains and buses, wide for flights), draw it, then show the whole trip
 async function rtDraw(animate){const g=world.g,o=rt.cur&&rt.cur.options[rt.sel];if(!g||!o)return;rtInit(g);const my=++rt.tick;
- const arcs=[],paths=[];
- o.legs.forEach(l=>{if(l.mode==="air"){const p=l.path;for(let i=0;i<p.length-1;i++)arcs.push({sLat:p[i][0],sLng:p[i][1],eLat:p[i+1][0],eLng:p[i+1][1],color:MODE_C.air,air:true})}
-  else if(l.pts)paths.push({pts:l.pts,color:MODE_C[l.mode]});else arcs.push({sLat:l.from.lat,sLng:l.from.lng,eLat:l.to.lat,eLng:l.to.lng,color:MODE_C[l.mode],air:false})});
- const pts=rtPts().concat(world.place?[{lat:world.place.lat,lng:world.place.lng,name:fold(world.place.name),color:"#ffd000"}]:[]);
- g.pointsData(pts).labelsData(pts.filter(p=>!p.nolabel));polyStyle();rtFly(o);
- const settle=()=>{if(my!==rt.tick)return;g.htmlElementsData([]).arcsTransitionDuration(animate?700:0).arcsData(arcs).pathsData(paths)};
- if(!animate){g.arcsData([]).pathsData([]);settle();rtSnap(o,my);return}
- g.arcsData([]).pathsData([]);const tr=rtTrack(o),m={lat:tr[0].lat,lng:tr[0].lng,e:MODE_E[tr[0].mode],el:null},t0=performance.now(),D=2500;
- g.htmlElementsData([m]);
- const step=now=>{if(my!==rt.tick)return;const f=Math.min(1,(now-t0)/D),i=Math.min(tr.length-1,Math.round(f*(tr.length-1))),p=tr[i];
-  m.lat=p.lat;m.lng=p.lng;if(m.el)m.el.textContent=MODE_E[p.mode];g.htmlElementsData([m]);
-  if(f<1)requestAnimationFrame(step);else{settle();rtSnap(o,my)}};
- requestAnimationFrame(step)}
+ const pts=rtPts();g.pointsData(pts).labelsData(pts.filter(p=>!p.nolabel));polyStyle();
+ if(!animate){const s=allShapes(o);g.arcsTransitionDuration(0).arcsData(s.arcs).pathsData(s.paths);rtFly(o);rtSnap(o,my);return}
+ g.arcsData([]).pathsData([]);const A=[],P=[];
+ for(const l of o.legs){if(my!==rt.tick)return;const m=legMid(l);g.pointOfView({lat:m[0],lng:m[1],altitude:legAlt(l)},900);await sleep(950);if(my!==rt.tick)return;
+  const s=legShapes(l);A.push(...s.arcs);P.push(...s.paths);g.arcsTransitionDuration(500).arcsData(A.slice()).pathsData(P.slice());await sleep(650)}
+ if(my!==rt.tick)return;rtFly(o);rtSnap(o,my)}
 // bus and car legs follow real roads (OSRM, asked from this device). Rail and flights stay as lines.
 async function rtSnap(o,my){let changed=false;
  for(const l of o.legs){if(!(l.mode==="bus"||l.mode==="car")||l.pts||l.km>1200||l.snapTried)continue;l.snapTried=true;
   try{const ac=new AbortController(),to=setTimeout(()=>ac.abort(),6000);
    const j=await fetch("https://router.project-osrm.org/route/v1/driving/"+l.from.lng+","+l.from.lat+";"+l.to.lng+","+l.to.lat+"?overview=simplified&geometries=geojson",{signal:ac.signal}).then(r=>r.json());clearTimeout(to);
    const c=j&&j.routes&&j.routes[0]&&j.routes[0].geometry&&j.routes[0].geometry.coordinates;if(c&&c.length>1){l.pts=c.map(x=>[x[1],x[0]]);changed=true}}catch(e){}}
- if(changed&&my===rt.tick){const g=world.g,paths=[],arcs=[];
-  o.legs.forEach(l=>{if(l.mode==="air"){const p=l.path;for(let i=0;i<p.length-1;i++)arcs.push({sLat:p[i][0],sLng:p[i][1],eLat:p[i+1][0],eLng:p[i+1][1],color:MODE_C.air,air:true})}
-   else if(l.pts)paths.push({pts:l.pts,color:MODE_C[l.mode]});else arcs.push({sLat:l.from.lat,sLng:l.from.lng,eLat:l.to.lat,eLng:l.to.lng,color:MODE_C[l.mode],air:false})});
-  g.arcsTransitionDuration(0).arcsData(arcs).pathsData(paths)}}
-async function rtPlan(q,animate){q=(q||document.getElementById("rq").value||"").trim();if(q.length<3||rt.busy)return;rt.busy=true;rtMsg("Planning the route…");
- try{const r=await fetch("/api/route?q="+encodeURIComponent(q)+"&solo="+(rt.solo?1:0)+"&avoid="+(rt.avoid?1:0)).then(r=>r.json());
+ if(changed&&my===rt.tick){const s=allShapes(o);world.g.arcsTransitionDuration(0).arcsData(s.arcs).pathsData(s.paths)}}
+// the form: a start, a destination and optional stops in between (city, country or coordinates)
+function rtForm(){const box=document.getElementById("rtin");if(!box)return;const f=rt.fields,n=f.length;
+ const ph=i=>i===0?"From: city, country or coordinates":i===n-1?"To: city, country or coordinates":"Stop: city, country or coordinates";
+ const side=i=>i===0?'<button class="chip" title="Use my location" onclick="rtLocate()">📍</button>':(i<n-1?'<button class="chip" onclick="rtDrop('+i+')">✕</button>':"");
+ box.innerHTML=f.map((v,i)=>`<div class="bar"><input class="kwin rin" data-i="${i}" value="${esc(v)}" placeholder="${ph(i)}" autocomplete="off" autocapitalize="words" oninput="rt.fields[+this.dataset.i]=this.value" onkeydown="if(event.key==='Enter')rtPlan(true)">${side(i)}</div>`).join("")+
+  `<div class="bar"><button class="chip on" onclick="rtPlan(true)">Plan route</button><button class="chip" onclick="rtSwap()">⇄ Swap</button>${n<5?'<button class="chip" onclick="rtAddStop()">＋ Stop</button>':""}${rt.cur?'<button class="chip" onclick="rtReset()">✕ Clear</button>':""}</div>`}
+function rtAddStop(){rt.fields.splice(rt.fields.length-1,0,"");rtForm()}
+function rtDrop(i){rt.fields.splice(i,1);rtForm()}
+function rtSwap(){rt.fields.reverse();rtForm()}
+function rtReset(){rt.tick++;rt.cur=null;rt.tab="all";rt.focusC=null;rt.fields=["",""];rtClear();if(world.g)polyStyle();rtMsg("");rtForm();rtPanel();render()}
+function rtLocate(){if(!navigator.geolocation){rtMsg("This device does not share its location here");return}rtMsg("Finding you…");
+ navigator.geolocation.getCurrentPosition(p=>{rt.fields[0]=p.coords.latitude.toFixed(4)+", "+p.coords.longitude.toFixed(4);rtMsg("");rtForm()},()=>rtMsg("Location was not shared"),{timeout:8000})}
+async function rtPlan(animate,keep){const st=keep?(rt.q||"").split("|").filter(Boolean):rt.fields.map(x=>(x||"").trim()).filter(Boolean);
+ if(st.length<2){rtMsg("Fill in a start and a destination");return}if(rt.busy)return;rt.busy=true;
+ if(!keep){rt.tick++;rt.cur=null;rt.tab="all";rt.focusC=null;rtClear();if(world.g)polyStyle();rtPanel();render()}  // the old route goes away as soon as you plan a new one
+ rtForm();rtMsg("Planning the route…");
+ try{const r=await fetch("/api/route?stops="+encodeURIComponent(st.join("|"))+"&solo="+(rt.solo?1:0)+"&avoid="+(rt.avoid?1:0)).then(r=>r.json());
   if(!r||r.error){rtMsg(r&&r.error||"Route planning is unavailable right now");rt.busy=false;return}
-  rt.cur=r;rt.sel=0;rt.tab="all";rt.focusC=null;rt.q=q;document.getElementById("rq").value=q;rtMsg("");
-  rt.recent=[q,...rt.recent.filter(x=>x!==q)].slice(0,5);sv("wn_rroutes",rt.recent);
-  rtPanel();render();await waitGlobe();if(world.g)rtDraw(animate!==false)}
+  rt.cur=r;rt.sel=0;rt.tab="all";rt.focusC=null;rt.q=st.join("|");rtMsg("");rtForm();rtPanel();render();await waitGlobe();if(world.g)rtDraw(animate!==false)}
  catch(e){rtMsg("Route planning is unavailable right now")}
  rt.busy=false}
-function rtToggle(k){rt[k]=!rt[k];sv(k==="solo"?"wn_rsolo":"wn_ravoid",rt[k]);rtPanel();if(rt.cur)rtPlan(rt.q,false)}
+function rtToggle(k){rt[k]=!rt[k];sv(k==="solo"?"wn_rsolo":"wn_ravoid",rt[k]);rtPanel();if(rt.cur)rtPlan(false,true)}
 function rtPick(i){rt.sel=i;rt.tab="all";rt.focusC=null;rtPanel();render();rtDraw(false)}
-function rtGo(i){rtPlan(rt.recent[i],true)}
 function rtTab(t){rt.tab=t;render()}
 function rtPanel(){const box=document.getElementById("rtpanel"),bar=document.getElementById("rtctl");if(!box)return;
- if(bar)bar.innerHTML=`<button class="chip${rt.solo?" on":""}" onclick="rtToggle('solo')">🚗 Solo (no cars)</button><button class="chip${rt.avoid?" on":""}" onclick="rtToggle('avoid')">⚠️ Airspace Detours</button>`+(rt.cur?[]:rt.recent).map((q,i)=>`<button class="chip" onclick="rtGo(${i})">${esc(q)}</button>`).join("");
- const r=rt.cur;if(!r){box.innerHTML="<p class='meta'>Type a start and a destination, for example “Innsbruck to India” or “Rome -> Vienna -> Tokyo”.</p>";return}
+ if(bar)bar.innerHTML=`<button class="chip${rt.solo?" on":""}" onclick="rtToggle('solo')">🚗 Solo (no cars)</button><button class="chip${rt.avoid?" on":""}" onclick="rtToggle('avoid')">⚠️ Airspace Detours</button>`;
+ const r=rt.cur;if(!r){box.innerHTML="<p class='meta'>Fill in a start and a destination above, then tap Plan route. You can also add stops in between, or type coordinates like 47.26, 11.39.</p>";return}
  const cards=r.options.map((o,i)=>`<div class="rtopt${i===rt.sel?" on":""}" onclick="rtPick(${i})"><h3><span>${esc(o.title)}</span><span>${fmtDur(o.mins)}</span></h3><div class="rtstat">${i===rt.sel?esc(o.tag)+" · ":""}${o.legs.map(l=>MODE_E[l.mode]).join(" ")} · ${o.km.toLocaleString()} km · ${o.transfers} change${o.transfers===1?"":"s"}</div>${o.warning?`<div class="rtwarn">⚠️ ${esc(o.warning)}</div>`:""}</div>`).join("");
- const o=r.options[rt.sel],legs=o.legs.map(l=>`<div class="rtleg"><b>${MODE_E[l.mode]} ${esc(l.from.name)} → ${esc(l.to.name)}</b><div class="rtstat">${fmtDur(l.mins)} · ${l.km.toLocaleString()} km${l.detour?" · bent around the conflict zone":""}</div><div>${(l.links||[]).map(k=>`<a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.label)} ↗</a>`).join("")}</div></div>`).join("");
- box.innerHTML=`${cards}<div class="rtsum notranslate"><b>In plain English</b><br>${esc(o.summary)}</div>${legs}<p class="meta">Travel times are estimates (travel to the airport, 2 h before a flight, 2 h to change planes). No live prices and no live schedules: always check the official site. Flight corridors around conflict zones are indicative.</p>`}
+ const o=r.options[rt.sel],legs=o.legs.map((l,i)=>`<div class="rtleg"><b onclick="rtZoomLeg(${i})">${MODE_E[l.mode]} ${esc(l.from.name)} → ${esc(l.to.name)} 🔍</b><div class="rtstat">${fmtDur(l.mins)} · ${l.km.toLocaleString()} km${l.detour?" · bent around the conflict zone":""}</div><div>${(l.links||[]).map(k=>`<a href="${esc(k.url)}" target="_blank" rel="noopener noreferrer">${esc(k.label)} ↗</a>`).join("")}</div></div>`).join("");
+ box.innerHTML=`${cards}<div class="rtsum notranslate"><b>In plain English</b><br>${esc(o.summary)}<br><button class="chip" style="margin-top:8px" onclick="rtWhole()">🌍 Whole route</button></div>${legs}<p class="meta">Travel times are estimates (travel to the airport, 2 h before a flight, 2 h to change planes). No live prices and no live schedules: always check the official site. Flight corridors around conflict zones are indicative.</p>`}
 function rtNews(){const o=rt.cur&&rt.cur.options[rt.sel];
  if(!o)return "<p class='meta'>Plan a route to see the travel news (strikes, airspace closures, entry rules, severe weather) for the countries on the way.</p>";
  const cities={};o.legs.forEach(l=>{[l.from,l.to].forEach(p=>{if(p.country){const c=(p.name||"").replace(/ Airport \(.*\)$/,"");if(c&&!/corridor$/.test(c))(cities[p.country]=cities[p.country]||new Set()).add(c)}})});
